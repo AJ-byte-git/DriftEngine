@@ -1,0 +1,139 @@
+import axios from 'axios'
+import type {
+  AnalysisFull,
+  AnalysisHistoryResponse,
+  AnalysisRequest,
+  DatabaseList,
+  HealthStatus,
+  IngestRequest,
+  IngestResponse,
+  Stats,
+  TableHistory,
+  TableList,
+  TableSample,
+  TableSchema,
+} from '../types'
+
+// Single Axios instance — all API calls go through here
+const http = axios.create({
+  baseURL: 'http://localhost:8000',
+  timeout: 120_000,  // 2 min — LLM calls (TYPE_CONFLICT, NEW_NESTED) can take 30–60s
+})
+
+// ── Dashboard endpoints ───────────────────────────────────────────────────────
+
+export const api = {
+  /** GET /dashboard/health */
+  health: async (): Promise<HealthStatus> => {
+    const res = await http.get<HealthStatus>('/dashboard/health')
+    return res.data
+  },
+
+  /** GET /dashboard/stats */
+  stats: async (): Promise<Stats> => {
+    const res = await http.get<Stats>('/dashboard/stats')
+    return res.data
+  },
+
+  /** GET /dashboard/databases */
+  databases: async (): Promise<DatabaseList> => {
+    const res = await http.get<DatabaseList>('/dashboard/databases')
+    return res.data
+  },
+
+  /** GET /dashboard/databases/{db}/tables */
+  tables: async (db: string): Promise<TableList> => {
+    const res = await http.get<TableList>(`/dashboard/databases/${encodeURIComponent(db)}/tables`)
+    return res.data
+  },
+
+  /** GET /dashboard/databases/{db}/tables/{table}/schema */
+  schema: async (db: string, table: string): Promise<TableSchema> => {
+    const res = await http.get<TableSchema>(
+      `/dashboard/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/schema`,
+    )
+    return res.data
+  },
+
+  /** GET /dashboard/databases/{db}/tables/{table}/sample */
+  sample: async (db: string, table: string): Promise<TableSample> => {
+    const res = await http.get<TableSample>(
+      `/dashboard/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/sample`,
+    )
+    return res.data
+  },
+
+  /** GET /dashboard/databases/{db}/tables/{table}/history */
+  history: async (db: string, table: string): Promise<TableHistory> => {
+    const res = await http.get<TableHistory>(
+      `/dashboard/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/history`,
+    )
+    return res.data
+  },
+
+  /** POST /dashboard/analysis */
+  runAnalysis: async (req: AnalysisRequest): Promise<AnalysisFull> => {
+    const res = await http.post<AnalysisFull>('/dashboard/analysis', req)
+    return res.data
+  },
+
+  /** GET /dashboard/analysis/history */
+  analysisHistory: async (): Promise<AnalysisHistoryResponse> => {
+    const res = await http.get<AnalysisHistoryResponse>('/dashboard/analysis/history')
+    return res.data
+  },
+
+  /** GET /dashboard/analysis/{id} */
+  analysisById: async (id: number): Promise<AnalysisFull> => {
+    const res = await http.get<AnalysisFull>(`/dashboard/analysis/${id}`)
+    return res.data
+  },
+
+  /** POST /ingest */
+  ingest: async (req: IngestRequest): Promise<IngestResponse> => {
+    const res = await http.post<IngestResponse>('/ingest', req)
+    return res.data
+  },
+}
+
+// ── Review Queue endpoints ────────────────────────────────────────────────────
+
+import type {
+  ReviewPendingResponse,
+  MigrationReviewRequest,
+  MigrationReviewResponse,
+  DLQResolveRequest,
+  DLQResolveResponse,
+} from '../types'
+
+export const reviewApi = {
+  /** GET /dashboard/review/pending */
+  pending: async (): Promise<ReviewPendingResponse> => {
+    const res = await http.get<ReviewPendingResponse>('/dashboard/review/pending')
+    return res.data
+  },
+
+  /** PATCH /dashboard/migration/{id}/review */
+  reviewMigration: async (
+    id: number,
+    body: MigrationReviewRequest,
+  ): Promise<MigrationReviewResponse> => {
+    const res = await http.patch<MigrationReviewResponse>(
+      `/dashboard/migration/${id}/review`,
+      body,
+    )
+    return res.data
+  },
+
+  /** PATCH /dashboard/dlq/{id}/resolve */
+  resolveDLQ: async (
+    id: number,
+    body: DLQResolveRequest,
+  ): Promise<DLQResolveResponse> => {
+    const res = await http.patch<DLQResolveResponse>(
+      `/dashboard/dlq/${id}/resolve`,
+      body,
+    )
+    return res.data
+  },
+}

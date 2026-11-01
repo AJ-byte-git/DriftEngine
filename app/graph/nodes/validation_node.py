@@ -1,0 +1,121 @@
+"""
+app/graph/nodes/validation_node.py
+────────────────────────────────────
+LangGraph node wrapper for ValidationAgent.
+
+Reads from state : ddl_proposal, target_table
+Writes to state  : validation_result
+
+Three-stage gate — short-circuits on first failure:
+  1. Syntax check  (syntax.py)
+  2. Allowlist     (allowlist.py)
+  3. Schema diff   (schema_diff.py) — skipped for INSERT rewrites from HealingAgent
+
+Rules:
+- ValidationAgent has no knowledge of LLM, DLQ, or schema_migration_log.
+- Returns ValidationResult — never raises exceptions out of this node.
+- Schema diff skipped when all proposals contain INSERT statements
+  (i.e. HealingAgent rewrite path).
+- One ValidationResult covers ALL proposals in ddl_proposal list;
+  fails on the first failing proposal.
+"""
+
+import logging
+
+from app.db.connection import get_connection
+from app.graph.state import GraphState
+from app.validation.allowlist import check_allowlist
+from app.validation.schema_diff import check_schema_diff
+from app.validation.syntax import ValidationResult, check_syntax
+
+logger = logging.getLogger(__name__)
+
+
+async def validation_node(state: GraphState) -> GraphState:
+    """Async LangGraph node — ValidationAgent."""
+    proposals = state.get("ddl_proposal")
+
+    if not proposals:
+        logger.warning("validation_node: no ddl_proposal in state — passing vacuously")
+        return {
+            **state,
+            "validation_result": ValidationResult(passed=True),
+        }
+
+    # Detect HealingAgent INSERT rewrite path:
+    # If all proposals contain INSERT statements, skip schema diff.
+    all_inserts = all(
+        proposal.ddl_statement.strip().upper().startswith("INSERT")
+        for proposal in proposals
+    )
+
+    async with get_connection() as conn:
+        for proposal in proposals:
+            sql = proposal.ddl_statement
+
+            # ── Stage 1: Syntax ───────────────────────────────────────────────
+            result = check_syntax(sql)
+            if not result.passed:
+                logger.info(
+                    "validation_node: SYNTAX failed for %s.%s — %s",
+                    proposal.target_table, proposal.column_name, result.failure_reason,
+                )
+                return {
+                    **state,
+                    "validation_result": result,
+                    "terminal_status": "PENDING_REVIEW",
+                    "terminal_reason": f"Validation failed (SYNTAX): {result.failure_reason}",
+                }
+
+            # ── Stage 2: Allowlist ────────────────────────────────────────────
+            result = check_allowlist(sql)
+            if not result.passed:
+                logger.info(
+                    "validation_node: ALLOWLIST failed for %s.%s — %s",
+                    proposal.target_table, proposal.column_name, result.failure_reason,
+                )
+                return {
+                    **state,
+                    "validation_result": result,
+                    "terminal_status": "PENDING_REVIEW",
+                    "terminal_reason": f"Validation failed (ALLOWLIST): {result.failure_reason}",
+                }
+
+            # ── Stage 3: Schema diff (DDL only) ───────────────────────────────
+            if not all_inserts:
+                result = await check_schema_diff(
+                    sql=sql,
+                    existing_pg_type=proposal.__dict__.get("existing_pg_type")
+                        or _get_existing_type(state, proposal.column_name),
+                    conn=conn,
+                )
+                if not result.passed:
+                    logger.info(
+                        "validation_node: SCHEMA_DIFF failed for %s.%s — %s",
+                        proposal.target_table, proposal.column_name, result.failure_reason,
+                    )
+                    return {
+                        **state,
+                        "validation_result": result,
+                        "terminal_status": "PENDING_REVIEW",
+                        "terminal_reason": f"Validation failed (SCHEMA_DIFF): {result.failure_reason}",
+                    }
+
+    logger.info(
+        "validation_node: all %d proposals passed validation", len(proposals)
+    )
+    return {
+        **state,
+        "validation_result": ValidationResult(passed=True),
+    }
+
+
+def _get_existing_type(state: GraphState, column_name: str) -> str | None:
+    """Extract existing_pg_type for a column from the drift_report in state."""
+    drift_report = state.get("drift_report")
+    if drift_report is None:
+        return None
+    for item in drift_report.drift_items:
+        if item.column_name == column_name:
+            return item.existing_pg_type
+    return None

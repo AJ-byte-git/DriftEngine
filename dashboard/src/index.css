@@ -1,0 +1,154 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    /* Slightly lighter than pure gray-950 — easier on eyes, better contrast */
+    background-color: #0f1117;
+    color: #e2e8f0;  /* slate-200 — warmer and more legible than gray-100 */
+    -webkit-font-smoothing: antialiased;
+    font-size: 0.9375rem; /* 15px base — one notch up from Tailwind default 14px */
+  }
+
+  /* ── Scrollbar ── */
+  ::-webkit-scrollbar      { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: #1a1f2e; }
+  ::-webkit-scrollbar-thumb { background: #374151; border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb:hover { background: #4b5563; }
+}
+
+@layer utilities {
+  /*
+   * Contrast fix utilities
+   * ─────────────────────────────────────────────────────────────────────────
+   * Tailwind's gray-500 (#6b7280) and gray-600 (#4b5563) fail WCAG AA on
+   * dark backgrounds. Replace with these lifted values throughout.
+   *
+   * gray-500 on dark  → use text-muted   (#94a3b8 — slate-400, passes AA)
+   * gray-600 on dark  → use text-subtle  (#64748b — slate-500, borderline)
+   * gray-700 on dark  → invisible, avoid entirely
+   *
+   * We override the Tailwind classes directly so existing markup benefits
+   * without touching every file.
+   */
+
+  /* Section labels / captions — was text-gray-500 */
+  .text-gray-500 { color: #94a3b8 !important; }   /* slate-400 */
+
+  /* Secondary info / timestamps — was text-gray-600 */
+  .text-gray-600 { color: #64748b !important; }   /* slate-500 — only for truly secondary */
+
+  /* Near-invisible decorative text — was text-gray-700 */
+  .text-gray-700 { color: #475569 !important; }   /* slate-600 */
+
+  /* Primary body text — was text-gray-300 */
+  .text-gray-300 { color: #cbd5e1 !important; }   /* slate-300 */
+
+  /* Slightly dimmed body — was text-gray-400 */
+  .text-gray-400 { color: #94a3b8 !important; }   /* slate-400 */
+
+  /* Card and sidebar background — slightly lifted */
+  .bg-gray-900  { background-color: #1a1f2e !important; }
+  .bg-gray-950  { background-color: #0f1117 !important; }
+
+  /* Border — slightly more visible */
+  .border-gray-800 { border-color: #2d3448 !important; }
+  .border-gray-700 { border-color: #374151 !important; }
+
+  /* Input background */
+  .bg-gray-800 { background-color: #252b3b !important; }
+}
+
+/* ── Markdown body (Analysis page) ──────────────────────────────────────── */
+.markdown-body {
+  @apply leading-relaxed space-y-3;
+  font-size: 0.9375rem;
+  color: #cbd5e1;  /* slate-300 */
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3 {
+  @apply font-semibold text-white mt-6 mb-2;
+}
+
+.markdown-body h1 { font-size: 1.15rem; }
+.markdown-body h2 { font-size: 1rem; }
+.markdown-body h3 {
+  font-size: 0.8rem;
+  color: #818cf8;  /* indigo-400 */
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.markdown-body p {
+  color: #cbd5e1;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  @apply pl-5 space-y-1.5;
+}
+
+.markdown-body ul { list-style-type: disc; }
+.markdown-body ol { list-style-type: decimal; }
+
+.markdown-body li {
+  color: #cbd5e1;
+}
+
+.markdown-body strong {
+  @apply font-semibold;
+  color: #f1f5f9;  /* slate-100 */
+}
+
+.markdown-body em {
+  @apply italic;
+  color: #94a3b8;
+}
+
+.markdown-body code {
+  background: #1e2433;
+  border: 1px solid #2d3448;
+  border-radius: 4px;
+  padding: 0.15em 0.45em;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 0.82em;
+  color: #a5b4fc;  /* indigo-300 */
+}
+
+.markdown-body pre {
+  background: #0d1117;
+  border: 1px solid #2d3448;
+  border-radius: 8px;
+  padding: 1rem;
+  overflow-x: auto;
+}
+
+.markdown-body pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #86efac;  /* green-300 */
+}
+
+.markdown-body blockquote {
+  border-left: 4px solid #4f46e5;
+  padding-left: 1rem;
+  color: #94a3b8;
+  font-style: italic;
+}
+
+.markdown-body hr {
+  border-color: #2d3448;
+  margin: 1.25rem 0;
+}
+
+.markdown-body a {
+  color: #818cf8;
+  text-decoration: underline;
+}
+.markdown-body a:hover {
+  color: #a5b4fc;
+}

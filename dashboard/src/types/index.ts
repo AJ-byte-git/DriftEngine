@@ -1,0 +1,248 @@
+// ── Health ────────────────────────────────────────────────────────────────────
+
+export interface HealthStatus {
+  api: 'ok' | 'error'
+  database: 'ok' | 'error'
+  checked_at: string
+  error?: string
+}
+
+// ── Stats ─────────────────────────────────────────────────────────────────────
+
+export interface Stats {
+  total_tables: number
+  total_migrations: number
+  pending_review_count: number
+  dlq_count: number
+  vector_memory_count: number
+  semantic_graph_entries: number
+  stale_column_candidates: number
+}
+
+// ── Databases / Tables ────────────────────────────────────────────────────────
+
+export interface DatabaseList {
+  databases: string[]
+}
+
+export interface TableList {
+  database: string
+  tables: string[]
+}
+
+// ── Schema ────────────────────────────────────────────────────────────────────
+
+export interface Column {
+  name: string
+  type: string
+  nullable: boolean
+  default: string | null
+}
+
+export interface TableSchema {
+  database: string
+  table: string
+  columns: Column[]
+  row_count: number
+}
+
+// ── Sample Data ───────────────────────────────────────────────────────────────
+
+export interface TableSample {
+  database: string
+  table: string
+  rows: Record<string, unknown>[]
+}
+
+// ── Migration History ─────────────────────────────────────────────────────────
+
+export interface MigrationEntry {
+  id: number
+  applied_at: string
+  ddl_statement: string
+  drift_type: string
+  llm_generated: boolean
+  semantic_note: string | null
+  status: string
+  reviewed_by: string | null
+}
+
+export interface TableHistory {
+  database: string
+  table: string
+  history: MigrationEntry[]
+}
+
+// ── Analysis ──────────────────────────────────────────────────────────────────
+
+export interface AnalysisRequest {
+  databases_in_context: string[]
+  tables_in_context: string[]
+}
+
+export interface AnalysisSummary {
+  id: number
+  triggered_at: string
+  databases_in_context: string[]
+  tables_in_context: string[]
+  summary: string
+}
+
+export interface AnalysisFull extends AnalysisSummary {
+  full_response: string
+  input_context: Record<string, unknown>
+}
+
+export interface AnalysisHistoryResponse {
+  analyses: AnalysisSummary[]
+}
+
+// ── Ingest ────────────────────────────────────────────────────────────────────
+
+export interface IngestRequest {
+  table: string
+  payload: Record<string, unknown>
+}
+
+// ── Execution Trace types ─────────────────────────────────────────────────────
+
+export interface TraceDriftItem {
+  column_name: string
+  drift_type: 'NO_DRIFT' | 'NEW_SCALAR' | 'NEW_NESTED' | 'TYPE_WIDENING' | 'TYPE_CONFLICT'
+  inferred_pg_type: string | null
+  existing_pg_type: string | null
+  value_sample: string | null
+}
+
+export interface TraceInspector {
+  target_table: string
+  has_drift: boolean
+  drift_items: TraceDriftItem[]
+}
+
+export interface TraceRAGExample {
+  content: string
+  record_type: string
+  similarity_score: number
+}
+
+export interface TraceGraphHint {
+  source_table: string
+  source_column: string
+  related_table: string
+  related_column: string
+  relationship_type: string
+  confidence: number
+}
+
+export interface TraceSemantic {
+  layer1_overrides: Record<string, string>
+  rag_examples_count: number
+  rag_examples: TraceRAGExample[]
+  graph_hints_count: number
+  graph_hints: TraceGraphHint[]
+  embedding_model_used: string
+}
+
+export interface TraceDDLProposal {
+  column_name: string
+  ddl_statement: string
+  drift_type_label: string
+  llm_generated: boolean
+  requires_human_review: boolean
+  rag_context_used: Record<string, unknown>[]
+}
+
+export interface TraceValidation {
+  passed: boolean
+  failure_reason: string | null
+  failure_stage: 'SYNTAX' | 'ALLOWLIST' | 'SCHEMA_DIFF' | null
+}
+
+export interface TraceExecutionError {
+  message: string
+  pg_error_message: string | null
+}
+
+export interface TraceExecution {
+  sql: string | null
+  bound_values_count: number | null
+  error: TraceExecutionError | null
+}
+
+export interface TraceHealing {
+  heal_attempts: number
+  last_heal_sql: string | null
+}
+
+export interface TraceMemory {
+  memory_written: boolean
+}
+
+export interface IngestResponse {
+  status: string
+  table: string
+  terminal_status: string | null
+  terminal_reason: string | null
+  trace_inspector: TraceInspector | null
+  trace_semantic: TraceSemantic | null
+  trace_ddl: TraceDDLProposal[] | null
+  trace_validation: TraceValidation | null
+  trace_execution: TraceExecution | null
+  trace_healing: TraceHealing | null
+  trace_memory: TraceMemory | null
+}
+
+// ── Review Queue ──────────────────────────────────────────────────────────────
+
+export interface PendingMigration {
+  id: number
+  applied_at: string
+  table_name: string
+  ddl_statement: string
+  drift_type: string
+  llm_generated: boolean
+  semantic_note: string | null
+  status: string
+  reviewed_by: string | null
+  rag_context_used: Record<string, unknown>[] | null
+}
+
+export interface UnresolvedDLQ {
+  id: number
+  failed_at: string
+  target_table: string
+  raw_payload: Record<string, unknown>
+  failure_reason: string
+  pg_error_message: string | null
+  pg_traceback: string | null
+  retry_count: number
+  last_attempted_sql: string | null
+  rag_context_used: Record<string, unknown>[] | null
+  resolved: boolean
+}
+
+export interface ReviewPendingResponse {
+  pending_migrations: PendingMigration[]
+  unresolved_dlq: UnresolvedDLQ[]
+}
+
+export interface MigrationReviewRequest {
+  action: 'approve' | 'reject'
+  reviewer_name: string
+}
+
+export interface MigrationReviewResponse {
+  id: number
+  status: string
+  reviewed_by: string
+}
+
+export interface DLQResolveRequest {
+  reviewer_name: string
+}
+
+export interface DLQResolveResponse {
+  id: number
+  resolved: boolean
+}

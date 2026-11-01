@@ -1,0 +1,214 @@
+"""
+app/graph/nodes/ddl_node.py
+────────────────────────────
+LangGraph node wrapper for DDLAgent.
+
+Reads from state : drift_report, semantic_context, target_table
+Writes to state  : ddl_proposal  (list[DDLProposal])
+
+Orchestration per DriftItem:
+  - NO_DRIFT        → skip (no DDL needed)
+  - NEW_SCALAR      → rule_engine.generate_add_column_ddl()
+  - TYPE_WIDENING   → rule_engine.generate_alter_column_ddl()
+  - NEW_NESTED      → llm_agent.generate_nested_ddl()  [requires_human_review=False]
+  - TYPE_CONFLICT   → llm_agent.generate_conflict_ddl() [requires_human_review=True]
+
+One DDLProposal per DriftItem — never batched.
+LLM output wrapped in DDLProposal before being returned to state.
+
+Rules:
+- rule_engine.py must not be imported from llm_agent.py and vice versa.
+- LLMUnavailableError / LLMEmptyResponseError → set terminal_status DLQ, route to memory.
+"""
+
+import logging
+
+from app.agent.llm_agent import (
+    LLMEmptyResponseError,
+    LLMUnavailableError,
+    generate_conflict_ddl,
+    generate_nested_ddl,
+)
+from app.agent.rule_engine import DDLProposal, generate_rule_based_ddl
+from app.db.connection import get_connection
+from app.graph.state import GraphState
+from app.inspector.drift import DriftType
+from app.inspector.catalog import get_columns
+
+logger = logging.getLogger(__name__)
+
+
+async def _shadow_column_exists(table_name: str, column_name: str) -> bool:
+    """Return True if any shadow column for *column_name* already exists in *table_name*.
+
+    Shadow columns are named with the pattern: {column_name}_{suffix}
+    e.g. amount_text, amount_shadow, amount_bigint, amount_double_shadow.
+    Querying information_schema for columns whose name starts with
+    '{column_name}_' is sufficient to detect any existing shadow.
+
+    This prevents unbounded shadow column proliferation when the same
+    TYPE_CONFLICT is encountered across multiple payloads.
+    """
+    from app.db.connection import get_connection  # noqa: PLC0415
+    prefix = column_name + "_"
+    try:
+        async with get_connection() as conn:
+            cur = await conn.execute(
+                """
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name   = %s
+                  AND column_name  LIKE %s
+                LIMIT 1
+                """,
+                (table_name, prefix + "%"),
+            )
+            row = await cur.fetchone()
+            return row is not None
+    except Exception as exc:
+        logger.warning("_shadow_column_exists: query failed — %s", exc)
+        return False
+
+
+async def ddl_node(state: GraphState) -> GraphState:
+    """Async LangGraph node — DDLAgent."""
+    drift_report = state.get("drift_report")
+    semantic_context = state.get("semantic_context")
+    target_table = state["target_table"]
+
+    if drift_report is None:
+        logger.warning("ddl_node: drift_report is None — skipping")
+        return state
+
+    # Extract Layer 1 overrides if semantic context is available.
+    # For pure scalar paths the semantic node is skipped and semantic_context
+    # is None — apply Layer 1 directly here in that case.
+    layer1_overrides: dict[str, str] = {}
+    rag_examples_raw: list[dict] = []
+
+    if semantic_context is not None:
+        layer1_overrides = semantic_context.layer1_overrides or {}
+        rag_examples_raw = [
+            {
+                "content": ex.content,
+                "record_type": ex.record_type,
+                "metadata": ex.metadata,
+                "similarity_score": ex.similarity_score,
+            }
+            for ex in (semantic_context.rag_examples or [])
+        ]
+    else:
+        # Semantic node was skipped — compute Layer 1 overrides directly
+        from app.semantic.naming_conventions import apply_layer1_to_all  # noqa: PLC0415
+        if drift_report:
+            drift_type_map = {
+                item.column_name: item.drift_type
+                for item in drift_report.drift_items
+            }
+            # Pass payload values so _id→BIGINT is only applied to integer values
+            value_map = {
+                item.column_name: state["payload"].get(item.column_name)
+                for item in drift_report.drift_items
+            }
+            layer1_overrides = apply_layer1_to_all(
+                columns=list(drift_type_map.keys()),
+                drift_type_map=drift_type_map,
+                value_map=value_map,
+            )
+
+    # Fetch current schema columns for LLM prompts.
+    schema_columns: list[str] = []
+    try:
+        async with get_connection() as conn:
+            cols = await get_columns(target_table, conn)
+            schema_columns = [f"{c.column_name}: {c.data_type}" for c in cols]
+    except Exception as exc:
+        logger.warning("ddl_node: failed to fetch schema columns for prompt: %s", exc)
+
+    proposals: list[DDLProposal] = []
+
+    for item in drift_report.drift_items:
+        if item.drift_type == DriftType.NO_DRIFT:
+            continue
+
+        # ── Rule-based path ───────────────────────────────────────────────────
+        proposal = generate_rule_based_ddl(target_table, item, layer1_overrides)
+        if proposal is not None:
+            proposals.append(proposal)
+            continue
+
+        # ── LLM path ──────────────────────────────────────────────────────────
+        try:
+            if item.drift_type == DriftType.NEW_NESTED:
+                ddl_sql = await generate_nested_ddl(
+                    table_name=target_table,
+                    item=item,
+                    schema_columns=schema_columns,
+                    rag_examples=rag_examples_raw,
+                )
+                rag_used = rag_examples_raw[:3]
+                proposals.append(DDLProposal(
+                    ddl_statement=ddl_sql,
+                    drift_type_label="JSONB_FALLBACK",
+                    llm_generated=True,
+                    requires_human_review=False,
+                    rag_context_used=rag_used,
+                    column_name=item.column_name,
+                    target_table=target_table,
+                ))
+
+            elif item.drift_type == DriftType.TYPE_CONFLICT:
+                # ── Shadow column proliferation guard ─────────────────────────
+                # Before calling the LLM, check if any shadow column for this
+                # column already exists (e.g. amount_text, amount_shadow, amount_bigint).
+                # If yes — skip DDL entirely and route to DLQ to avoid unbounded
+                # shadow column accumulation.
+                shadow_exists = await _shadow_column_exists(target_table, item.column_name)
+                if shadow_exists:
+                    logger.warning(
+                        "ddl_node: shadow column already exists for %s.%s — "
+                        "routing to DLQ (SHADOW_COLUMN_EXISTS) instead of generating more",
+                        target_table, item.column_name,
+                    )
+                    return {
+                        **state,
+                        "ddl_proposal": proposals or None,
+                        "terminal_status": "DLQ",
+                        "terminal_reason": f"SHADOW_COLUMN_EXISTS: a shadow column for {item.column_name} already exists in {target_table}",
+                    }
+
+                ddl_sql = await generate_conflict_ddl(
+                    table_name=target_table,
+                    item=item,
+                    schema_columns=schema_columns,
+                    rag_examples=rag_examples_raw,
+                )
+                rag_used = rag_examples_raw[:3]
+                proposals.append(DDLProposal(
+                    ddl_statement=ddl_sql,
+                    drift_type_label="LLM_GENERATED",
+                    llm_generated=True,
+                    requires_human_review=True,   # TYPE_CONFLICT always requires review
+                    rag_context_used=rag_used,
+                    column_name=item.column_name,
+                    target_table=target_table,
+                ))
+
+        except (LLMUnavailableError, LLMEmptyResponseError) as exc:
+            logger.error(
+                "ddl_node: LLM failed for %s.%s (%s) — routing to DLQ",
+                target_table, item.column_name, exc,
+            )
+            return {
+                **state,
+                "ddl_proposal": proposals or None,
+                "terminal_status": "DLQ",
+                "terminal_reason": f"LLM unavailable for {item.column_name}: {exc}",
+            }
+
+    logger.info(
+        "ddl_node: generated %d DDL proposals for table=%s",
+        len(proposals), target_table,
+    )
+
+    return {**state, "ddl_proposal": proposals if proposals else None}

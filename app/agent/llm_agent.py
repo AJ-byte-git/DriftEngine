@@ -1,0 +1,361 @@
+"""
+app/agent/llm_agent.py
+───────────────────────
+LLM orchestration — Groq primary, Gemini Flash fallback.
+
+Rules (from AGENT.md ## LLM Integration Rules):
+- Only this module calls the LLM — no other module does so.
+- Does NOT import rule_engine.py.
+- Provider failover:
+    1. Groq (llama3-70b-8192)
+    2. On 429 or timeout → wait 2s → retry once on Groq
+    3. On second Groq failure → Gemini Flash
+    4. On Gemini failure → raise LLMUnavailableError
+- Strip ```sql and ``` fences before returning.
+- Empty output after stripping → raise LLMEmptyResponseError.
+- Never return LLM output directly to a DB operation — always through ValidationAgent.
+- Token limits: max input 2048, max output 512.
+- If schema + payload + RAG context exceeds input limit →
+    truncate payload to keys only, truncate RAG to top-3.
+
+Call types:
+  - Nested DDL    : PROMPT_NESTED_DDL   (NEW_NESTED drift)
+  - Conflict DDL  : PROMPT_TYPE_CONFLICT (TYPE_CONFLICT drift)
+  - Self-heal     : PROMPT_SELF_HEAL    (InsertExecutionError in HealingAgent)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+
+from app.agent.prompts import PROMPT_NESTED_DDL, PROMPT_SELF_HEAL, PROMPT_TYPE_CONFLICT
+from app.config import settings
+from app.inspector.drift import DriftItem, DriftType
+
+logger = logging.getLogger(__name__)
+
+# ── Custom error types ────────────────────────────────────────────────────────
+
+class LLMUnavailableError(Exception):
+    """Raised when all LLM providers fail."""
+    def __init__(self, message: str, pg_error_message: str | None = None,
+                 pg_traceback: str | None = None):
+        super().__init__(message)
+        self.message = message
+        self.pg_error_message = pg_error_message
+        self.pg_traceback = pg_traceback
+
+
+class LLMEmptyResponseError(Exception):
+    """Raised when an LLM returns empty output after stripping fences."""
+    def __init__(self, message: str, pg_error_message: str | None = None,
+                 pg_traceback: str | None = None):
+        super().__init__(message)
+        self.message = message
+        self.pg_error_message = pg_error_message
+        self.pg_traceback = pg_traceback
+
+
+# ── Output cleaning ───────────────────────────────────────────────────────────
+
+_FENCE_RE = re.compile(r"```(?:sql)?\s*", re.IGNORECASE)
+
+
+def _strip_fences(text: str) -> str:
+    """Remove markdown code fences and surrounding whitespace."""
+    cleaned = _FENCE_RE.sub("", text)
+    cleaned = cleaned.replace("```", "").strip()
+    return cleaned
+
+
+# ── Token budget helpers ──────────────────────────────────────────────────────
+
+def _rag_to_string(rag_examples: list[dict], max_examples: int = 5) -> str:
+    """Serialise RAG examples into the prompt string."""
+    examples = rag_examples[:max_examples]
+    if not examples:
+        return ""
+    lines = []
+    for i, ex in enumerate(examples, 1):
+        score = ex.get("similarity_score", 0.0)
+        lines.append(f"{i}. [{ex.get('record_type', '')} sim={score:.2f}] {ex.get('content', '')}")
+    return "\n".join(lines)
+
+
+def _schema_snapshot(schema_columns: list[str]) -> str:
+    """Join column descriptors into a single string for prompt injection."""
+    return ", ".join(schema_columns) if schema_columns else "(empty)"
+
+
+def _estimate_tokens(text: str) -> int:
+    """Rough token estimate: ~4 chars per token."""
+    return len(text) // 4
+
+
+def _budget_rag(prompt_base: str, rag_examples: list[dict]) -> list[dict]:
+    """Reduce RAG examples to fit within LLM_MAX_INPUT_TOKENS budget."""
+    max_tokens = settings.llm_max_input_tokens
+    base_tokens = _estimate_tokens(prompt_base)
+    remaining = max_tokens - base_tokens
+
+    # Try top-5 first, then top-3
+    for limit in (5, 3, 1, 0):
+        subset = rag_examples[:limit]
+        rag_str = _rag_to_string(subset)
+        if _estimate_tokens(rag_str) <= remaining:
+            return subset
+    return []
+
+
+# ── Groq call ─────────────────────────────────────────────────────────────────
+
+async def _call_groq(prompt: str) -> str:
+    """Call Groq llama3-70b-8192 and return stripped text output.
+
+    Retries once after 2s on 429 or timeout before raising.
+    """
+    from groq import Groq, RateLimitError  # noqa: PLC0415
+
+    loop = asyncio.get_event_loop()
+    client = Groq(api_key=settings.groq_api_key)
+
+    def _run() -> str:
+        response = client.chat.completions.create(
+            model="qwen/qwen3.8-27b",
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=settings.llm_max_output_tokens,
+            temperature=0,
+        )
+        return response.choices[0].message.content or ""
+
+    for attempt in range(2):
+        try:
+            raw = await loop.run_in_executor(None, _run)
+            return raw
+        except RateLimitError as exc:
+            if attempt == 0:
+                logger.warning("_call_groq: rate limited — waiting 2s before retry")
+                await asyncio.sleep(2)
+            else:
+                raise exc
+        except Exception as exc:
+            if attempt == 0:
+                logger.warning("_call_groq: attempt %d failed (%s) — retrying", attempt + 1, exc)
+                await asyncio.sleep(2)
+            else:
+                raise exc
+
+    raise LLMUnavailableError("Groq failed after 2 attempts")
+
+
+# ── Gemini call ───────────────────────────────────────────────────────────────
+
+async def _call_gemini(prompt: str) -> str:
+    """Call Gemini Flash and return stripped text output."""
+    import google.generativeai as genai  # noqa: PLC0415
+
+    genai.configure(api_key=settings.gemini_api_key)
+    loop = asyncio.get_event_loop()
+
+    def _run() -> str:
+        model = genai.GenerativeModel("gemini-3.5-flash")
+        response = model.generate_content(
+            prompt,
+            generation_config=genai.types.GenerationConfig(
+                max_output_tokens=settings.llm_max_output_tokens,
+                temperature=0,
+            ),
+        )
+        return response.text or ""
+
+    return await loop.run_in_executor(None, _run)
+
+
+# ── Core invocation ───────────────────────────────────────────────────────────
+
+async def _invoke_llm(prompt: str) -> str:
+    """Invoke LLM with Groq → Gemini fallover. Returns cleaned SQL string."""
+    # ── Groq ──────────────────────────────────────────────────────────────────
+    try:
+        raw = await _call_groq(prompt)
+        cleaned = _strip_fences(raw)
+        if not cleaned:
+            raise LLMEmptyResponseError("Groq returned empty output after stripping fences")
+        logger.debug("_invoke_llm: Groq success")
+        return cleaned
+    except LLMEmptyResponseError:
+        raise
+    except Exception as groq_exc:
+        logger.warning("_invoke_llm: Groq failed (%s) — trying Gemini", groq_exc)
+
+    # ── Gemini fallback ───────────────────────────────────────────────────────
+    try:
+        raw = await _call_gemini(prompt)
+        cleaned = _strip_fences(raw)
+        if not cleaned:
+            raise LLMEmptyResponseError("Gemini returned empty output after stripping fences")
+        logger.debug("_invoke_llm: Gemini fallback success")
+        return cleaned
+    except LLMEmptyResponseError:
+        raise
+    except Exception as gemini_exc:
+        logger.error("_invoke_llm: Gemini also failed (%s)", gemini_exc)
+        raise LLMUnavailableError(
+            f"Both Groq and Gemini failed. Groq: see logs. Gemini: {gemini_exc}"
+        )
+
+
+# ── Public call types ─────────────────────────────────────────────────────────
+
+async def generate_nested_ddl(
+    table_name: str,
+    item: DriftItem,
+    schema_columns: list[str],
+    rag_examples: list[dict],
+) -> str:
+    """Call LLM to generate DDL for a NEW_NESTED drift item.
+
+    Args:
+        table_name:     Target table name.
+        item:           DriftItem with drift_type == NEW_NESTED.
+        schema_columns: Current column descriptors for the table.
+        rag_examples:   RAG examples from SemanticContext.rag_examples (as dicts).
+
+    Returns:
+        Cleaned DDL string (no fences, no trailing semicolon).
+
+    Raises:
+        LLMUnavailableError, LLMEmptyResponseError
+    """
+    value_sample = (item.value_sample or "")[:200]
+    schema_snapshot = _schema_snapshot(schema_columns)
+
+    # Build base prompt without RAG to estimate token budget.
+    base = PROMPT_NESTED_DDL.format(
+        table_name=table_name,
+        column_name=item.column_name,
+        value_sample=value_sample,
+        schema_snapshot=schema_snapshot,
+        rag_examples="",
+    )
+    budgeted = _budget_rag(base, rag_examples)
+    rag_str = _rag_to_string(budgeted)
+
+    prompt = PROMPT_NESTED_DDL.format(
+        table_name=table_name,
+        column_name=item.column_name,
+        value_sample=value_sample,
+        schema_snapshot=schema_snapshot,
+        rag_examples=rag_str,
+    )
+    logger.info(
+        "generate_nested_ddl: table=%s col=%s rag_count=%d",
+        table_name, item.column_name, len(budgeted),
+    )
+    return await _invoke_llm(prompt)
+
+
+async def generate_conflict_ddl(
+    table_name: str,
+    item: DriftItem,
+    schema_columns: list[str],
+    rag_examples: list[dict],
+) -> str:
+    """Call LLM to propose a resolution for a TYPE_CONFLICT drift item.
+
+    Args:
+        table_name:     Target table name.
+        item:           DriftItem with drift_type == TYPE_CONFLICT.
+        schema_columns: Current column descriptors for the table.
+        rag_examples:   RAG examples from SemanticContext.rag_examples (as dicts).
+
+    Returns:
+        Cleaned DDL string.
+
+    Raises:
+        LLMUnavailableError, LLMEmptyResponseError
+    """
+    value_sample = (item.value_sample or "")[:200]
+    schema_snapshot = _schema_snapshot(schema_columns)
+
+    base = PROMPT_TYPE_CONFLICT.format(
+        table_name=table_name,
+        column_name=item.column_name,
+        existing_type=item.existing_pg_type or "unknown",
+        incoming_type=item.inferred_pg_type or "unknown",
+        value_sample=value_sample,
+        schema_snapshot=schema_snapshot,
+        rag_examples="",
+    )
+    budgeted = _budget_rag(base, rag_examples)
+    rag_str = _rag_to_string(budgeted)
+
+    prompt = PROMPT_TYPE_CONFLICT.format(
+        table_name=table_name,
+        column_name=item.column_name,
+        existing_type=item.existing_pg_type or "unknown",
+        incoming_type=item.inferred_pg_type or "unknown",
+        value_sample=value_sample,
+        schema_snapshot=schema_snapshot,
+        rag_examples=rag_str,
+    )
+    logger.info(
+        "generate_conflict_ddl: table=%s col=%s existing=%s incoming=%s rag_count=%d",
+        table_name, item.column_name,
+        item.existing_pg_type, item.inferred_pg_type, len(budgeted),
+    )
+    return await _invoke_llm(prompt)
+
+
+async def generate_self_heal_sql(
+    table_name: str,
+    schema_columns: list[str],
+    failed_sql: str,
+    pg_error_message: str,
+    pg_traceback: str,
+    rag_examples: list[dict],
+) -> str:
+    """Call LLM to rewrite a failed INSERT for HealingAgent.
+
+    Args:
+        table_name:       Target table name.
+        schema_columns:   Current column descriptors for the table.
+        failed_sql:       The INSERT statement that failed.
+        pg_error_message: PostgreSQL error message.
+        pg_traceback:     Full traceback string.
+        rag_examples:     Similar DLQ records from vector_drift_memory.
+
+    Returns:
+        Cleaned INSERT SQL string.
+
+    Raises:
+        LLMUnavailableError, LLMEmptyResponseError
+    """
+    schema_snapshot = _schema_snapshot(schema_columns)
+
+    base = PROMPT_SELF_HEAL.format(
+        table_name=table_name,
+        schema_snapshot=schema_snapshot,
+        failed_sql=failed_sql,
+        pg_error_message=pg_error_message,
+        pg_traceback=pg_traceback,
+        rag_examples="",
+    )
+    budgeted = _budget_rag(base, rag_examples)
+    rag_str = _rag_to_string(budgeted)
+
+    prompt = PROMPT_SELF_HEAL.format(
+        table_name=table_name,
+        schema_snapshot=schema_snapshot,
+        failed_sql=failed_sql,
+        pg_error_message=pg_error_message,
+        pg_traceback=pg_traceback,
+        rag_examples=rag_str,
+    )
+    logger.info(
+        "generate_self_heal_sql: table=%s rag_count=%d", table_name, len(budgeted)
+    )
+    return await _invoke_llm(prompt)

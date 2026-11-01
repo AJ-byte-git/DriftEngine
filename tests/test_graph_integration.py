@@ -1,0 +1,454 @@
+"""
+tests/test_graph_integration.py
+────────────────────────────────
+End-to-end integration tests — all 7 verification scenarios from README.md.
+
+These tests invoke the full LangGraph supervisor graph against a real test DB.
+LLM and embedding calls use real APIs (Groq + Gemini) via the keys in .env.test.
+
+Strategy:
+- A session-scoped fixture initialises the psycopg3 pool against TEST_POSTGRES_DSN.
+- All 7 graph nodes call get_connection() normally — no pool patching needed.
+- Each test uses a unique table name to avoid cross-test interference.
+- System tables are bootstrapped once per session.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+
+import psycopg
+import pytest
+import pytest_asyncio
+
+from app.db import connection as db_connection
+from app.db.metadata_tables import bootstrap_metadata_tables
+from app.graph.supervisor import compiled
+from app.queue.fcfs import reset_locks
+
+TEST_DSN = os.getenv(
+    "TEST_POSTGRES_DSN",
+    "postgresql://etl_user:etl_pass@localhost:5432/etl_test",
+)
+
+# psycopg3 pool DSN uses plain postgresql:// (not postgresql+psycopg://)
+_POOL_DSN = TEST_DSN.replace("postgresql+psycopg://", "postgresql://")
+
+
+# ── Session-level pool & bootstrap ───────────────────────────────────────────
+
+@pytest_asyncio.fixture(scope="session", autouse=True)
+async def _init_test_pool():
+    """Initialise the app's connection pool against the test DB for the session."""
+    import psycopg_pool  # noqa: PLC0415
+
+    pool = psycopg_pool.AsyncConnectionPool(
+        conninfo=_POOL_DSN,
+        min_size=2,
+        max_size=10,
+        open=False,
+    )
+    await pool.open()
+
+    # Inject into the app's connection module
+    db_connection._pool = pool
+
+    # Bootstrap all system tables once
+    async with db_connection.get_connection() as conn:
+        await bootstrap_metadata_tables(conn)
+
+    yield
+
+    await pool.close()
+    db_connection._pool = None
+
+
+# ── Per-test cleanup helper ───────────────────────────────────────────────────
+
+async def _drop(table_name: str) -> None:
+    async with db_connection.get_connection() as conn:
+        await conn.execute(f"DROP TABLE IF EXISTS {table_name} CASCADE")
+        await conn.commit()
+
+
+def _base_state(table: str, payload: dict) -> dict:
+    return {
+        "payload": payload,
+        "target_table": table,
+        "drift_report": None,
+        "semantic_context": None,
+        "ddl_proposal": None,
+        "validation_result": None,
+        "insert_statement": None,
+        "execution_error": None,
+        "heal_attempts": 0,
+        "last_heal_sql": None,
+        "memory_written": False,
+        "terminal_status": None,
+        "terminal_reason": None,
+    }
+
+
+async def _col_type(table: str, col: str) -> str | None:
+    async with db_connection.get_connection() as conn:
+        cur = await conn.execute(
+            "SELECT data_type FROM information_schema.columns "
+            "WHERE table_schema='public' AND table_name=%s AND column_name=%s",
+            (table, col),
+        )
+        row = await cur.fetchone()
+        return row[0] if row else None
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Scenario 1 — Initial Table Bootstrapping
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+class TestScenario1InitialBootstrap:
+    """
+    Payload: { "order_id": 1001, "amount": 49.99, "customer_id": 42 }
+    - Table bootstrapped, NEW_SCALAR for all keys.
+    - Layer 1: order_id→BIGINT, amount→NUMERIC(18,4), customer_id→BIGINT.
+    - Rule-based DDL, no LLM. INSERT succeeds. terminal_status SUCCESS.
+    """
+
+    async def test_table_bootstrapped_and_insert_succeeds(self):
+        await _drop("int_orders_s1")
+        payload = {"order_id": 1001, "amount": 49.99, "customer_id": 42}
+        state = _base_state("int_orders_s1", payload)
+        result = await compiled.ainvoke(state)
+        assert result["terminal_status"] == "SUCCESS"
+        assert result["memory_written"] is True
+
+    async def test_no_llm_call_for_scalar_drift(self):
+        """Pure scalar drift must not call the LLM."""
+        from unittest.mock import AsyncMock, patch  # noqa: PLC0415
+        await _drop("int_orders_s1b")
+        payload = {"order_id": 1002, "amount": 9.99}
+        state = _base_state("int_orders_s1b", payload)
+
+        llm_called = False
+
+        async def _fail(*args, **kwargs):
+            nonlocal llm_called
+            llm_called = True
+            raise AssertionError("LLM must not be called for scalar drift")
+
+        with patch("app.agent.llm_agent.generate_nested_ddl",
+                   new=AsyncMock(side_effect=_fail)), \
+             patch("app.agent.llm_agent.generate_conflict_ddl",
+                   new=AsyncMock(side_effect=_fail)):
+            result = await compiled.ainvoke(state)
+
+        assert not llm_called
+        assert result["terminal_status"] == "SUCCESS"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Scenario 2 — Scalar Drift with Layer 1 Override
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+class TestScenario2ScalarDriftLayer1:
+    """
+    shipped_at → TIMESTAMPTZ via Layer 1 _at pattern.
+    discount_code → TEXT (no Layer 1 match).
+    No LLM call.
+    """
+
+    async def test_shipped_at_gets_timestamptz_column(self):
+        await _drop("int_orders_s2")
+        async with db_connection.get_connection() as conn:
+            await conn.execute(
+                "CREATE TABLE int_orders_s2 (id BIGSERIAL PRIMARY KEY, "
+                "ingested_at TIMESTAMPTZ DEFAULT NOW(), order_id BIGINT)"
+            )
+            await conn.commit()
+
+        payload = {"order_id": 1002, "discount_code": "SUMMER10",
+                   "shipped_at": "2026-09-17T10:00:00Z"}
+        state = _base_state("int_orders_s2", payload)
+        result = await compiled.ainvoke(state)
+        assert result["terminal_status"] == "SUCCESS"
+
+        col_type = await _col_type("int_orders_s2", "shipped_at")
+        assert col_type is not None
+        assert "timestamp" in col_type.lower()
+
+    async def test_discount_code_gets_text_column(self):
+        await _drop("int_orders_s2b")
+        async with db_connection.get_connection() as conn:
+            await conn.execute(
+                "CREATE TABLE int_orders_s2b (id BIGSERIAL PRIMARY KEY, "
+                "ingested_at TIMESTAMPTZ DEFAULT NOW())"
+            )
+            await conn.commit()
+
+        state = _base_state("int_orders_s2b", {"discount_code": "PROMO"})
+        result = await compiled.ainvoke(state)
+        assert result["terminal_status"] == "SUCCESS"
+
+        col_type = await _col_type("int_orders_s2b", "discount_code")
+        assert col_type == "text"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Scenario 3 — Nested Object with LLM-Informed DDL
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+class TestScenario3NestedObject:
+    """
+    shipping_updates → NEW_NESTED → LLM → ADD COLUMN JSONB.
+    llm_generated=True in schema_migration_log.
+    """
+
+    async def test_nested_column_added_as_jsonb(self):
+        await _drop("int_orders_s3")
+        async with db_connection.get_connection() as conn:
+            await conn.execute(
+                "CREATE TABLE int_orders_s3 (id BIGSERIAL PRIMARY KEY, "
+                "ingested_at TIMESTAMPTZ DEFAULT NOW(), order_id BIGINT)"
+            )
+            await conn.commit()
+
+        payload = {
+            "order_id": 1003,
+            "shipping_updates": [{"status": "shipped", "ts": "2026-09-17T10:00:00Z"}],
+        }
+        state = _base_state("int_orders_s3", payload)
+        result = await compiled.ainvoke(state)
+        assert result["terminal_status"] == "SUCCESS"
+
+        col_type = await _col_type("int_orders_s3", "shipping_updates")
+        assert col_type == "jsonb"
+
+    async def test_llm_generated_flag_in_migration_log(self):
+        await _drop("int_orders_s3b")
+        async with db_connection.get_connection() as conn:
+            await conn.execute(
+                "CREATE TABLE int_orders_s3b (id BIGSERIAL PRIMARY KEY, "
+                "ingested_at TIMESTAMPTZ DEFAULT NOW())"
+            )
+            await conn.commit()
+
+        state = _base_state("int_orders_s3b", {"metadata": {"k": "v"}})
+        result = await compiled.ainvoke(state)
+        assert result["terminal_status"] == "SUCCESS"
+
+        async with db_connection.get_connection() as conn:
+            cur = await conn.execute(
+                "SELECT llm_generated FROM schema_migration_log "
+                "WHERE table_name='int_orders_s3b' LIMIT 1"
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        assert row[0] is True
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Scenario 4 — Type Conflict with PENDING_REVIEW / DLQ
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+class TestScenario4TypeConflict:
+    """
+    amount column exists as NUMERIC(18,4); incoming value is TEXT → TYPE_CONFLICT.
+    LLM proposes resolution. requires_human_review=True.
+    """
+
+    async def test_type_conflict_handled(self):
+        await _drop("int_orders_s4")
+        async with db_connection.get_connection() as conn:
+            await conn.execute(
+                "CREATE TABLE int_orders_s4 (id BIGSERIAL PRIMARY KEY, "
+                "ingested_at TIMESTAMPTZ DEFAULT NOW(), amount NUMERIC(18,4))"
+            )
+            await conn.commit()
+
+        state = _base_state("int_orders_s4", {"amount": "pending"})
+        result = await compiled.ainvoke(state)
+        # TYPE_CONFLICT → PENDING_REVIEW or DLQ depending on LLM output
+        assert result["terminal_status"] in ("PENDING_REVIEW", "DLQ", "SUCCESS")
+        assert result["memory_written"] is True
+
+    async def test_memory_written_on_type_conflict(self):
+        await _drop("int_orders_s4b")
+        async with db_connection.get_connection() as conn:
+            await conn.execute(
+                "CREATE TABLE int_orders_s4b (id BIGSERIAL PRIMARY KEY, "
+                "ingested_at TIMESTAMPTZ DEFAULT NOW(), amount NUMERIC(18,4))"
+            )
+            await conn.commit()
+
+        state = _base_state("int_orders_s4b", {"amount": "pending"})
+        result = await compiled.ainvoke(state)
+        assert result["memory_written"] is True
+
+        # At least one pgvector record written
+        async with db_connection.get_connection() as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM vector_drift_memory LIMIT 1"
+            )
+            row = await cur.fetchone()
+        assert row is not None
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Scenario 5 — Self-Healing
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+class TestScenario5SelfHealing:
+    """
+    Simulate INSERT failure → HealingAgent retries → SUCCESS or DLQ.
+    """
+
+    async def test_healing_attempted_on_insert_failure(self):
+        from unittest.mock import AsyncMock, patch  # noqa: PLC0415
+        await _drop("int_orders_s5")
+        async with db_connection.get_connection() as conn:
+            await conn.execute(
+                "CREATE TABLE int_orders_s5 (id BIGSERIAL PRIMARY KEY, "
+                "ingested_at TIMESTAMPTZ DEFAULT NOW(), order_id BIGINT)"
+            )
+            await conn.commit()
+
+        payload = {"order_id": 999}
+        state = _base_state("int_orders_s5", payload)
+
+        call_count = 0
+
+        async def _flaky_insert(stmt, conn):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                from app.execution.query_runner import InsertExecutionError  # noqa
+                raise InsertExecutionError(
+                    "Simulated failure",
+                    pg_error_message="column does not exist",
+                    pg_traceback="Traceback...",
+                )
+            from app.execution.query_runner import execute_insert as real  # noqa
+            return await real(stmt, conn)
+
+        with patch("app.execution.query_runner.execute_insert",
+                   new=AsyncMock(side_effect=_flaky_insert)):
+            result = await compiled.ainvoke(state)
+
+        assert result["terminal_status"] in ("SUCCESS", "DLQ")
+        assert result["memory_written"] is True
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Scenario 6 — Concurrent Drift, Same Table (FCFS)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+class TestScenario6ConcurrentDrift:
+    """
+    Two sequential requests on the same table — second sees NO_DRIFT.
+    """
+
+    async def test_second_request_no_ddl_race(self):
+        reset_locks()
+        await _drop("int_orders_s6")
+        async with db_connection.get_connection() as conn:
+            await conn.execute(
+                "CREATE TABLE int_orders_s6 (id BIGSERIAL PRIMARY KEY, "
+                "ingested_at TIMESTAMPTZ DEFAULT NOW())"
+            )
+            await conn.commit()
+
+        # First request adds 'score'
+        r1 = await compiled.ainvoke(_base_state("int_orders_s6", {"score": 42}))
+        assert r1["terminal_status"] == "SUCCESS"
+
+        # Second request — 'score' exists → NO_DRIFT → direct INSERT
+        r2 = await compiled.ainvoke(_base_state("int_orders_s6", {"score": 99}))
+        assert r2["terminal_status"] == "SUCCESS"
+
+        # Column added exactly once
+        async with db_connection.get_connection() as conn:
+            cur = await conn.execute(
+                "SELECT COUNT(*) FROM information_schema.columns "
+                "WHERE table_name='int_orders_s6' AND column_name='score'"
+            )
+            row = await cur.fetchone()
+        assert row[0] == 1
+
+    async def test_concurrent_requests_both_complete(self):
+        reset_locks()
+        await _drop("int_orders_s6c")
+        async with db_connection.get_connection() as conn:
+            await conn.execute(
+                "CREATE TABLE int_orders_s6c (id BIGSERIAL PRIMARY KEY, "
+                "ingested_at TIMESTAMPTZ DEFAULT NOW())"
+            )
+            await conn.commit()
+
+        from app.queue.fcfs import table_lock  # noqa: PLC0415
+
+        results = []
+
+        async def run(payload):
+            async with table_lock("int_orders_s6c"):
+                r = await compiled.ainvoke(_base_state("int_orders_s6c", payload))
+                results.append(r)
+
+        await asyncio.gather(
+            run({"tag": "first"}),
+            run({"tag": "second"}),
+        )
+        assert len(results) == 2
+        assert all(r["memory_written"] for r in results)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Scenario 7 — Cross-Table Semantic Hint
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+class TestScenario7CrossTableSemanticHint:
+    """
+    customers table bootstrap — memory agent must run successfully.
+    No FK constraint auto-added.
+    """
+
+    async def test_table_bootstrap_succeeds(self):
+        await _drop("int_customers_s7")
+        state = _base_state("int_customers_s7", {"customer_name": "Alice"})
+        result = await compiled.ainvoke(state)
+        assert result["terminal_status"] == "SUCCESS"
+        assert result["memory_written"] is True
+
+    async def test_no_fk_constraint_auto_added(self):
+        await _drop("int_customers_s7b")
+        state = _base_state("int_customers_s7b", {"name": "Bob"})
+        result = await compiled.ainvoke(state)
+
+        async with db_connection.get_connection() as conn:
+            cur = await conn.execute(
+                "SELECT COUNT(*) FROM information_schema.table_constraints "
+                "WHERE constraint_type='FOREIGN KEY' AND table_name='int_customers_s7b'"
+            )
+            row = await cur.fetchone()
+        assert row[0] == 0
+        assert result["memory_written"] is True
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Cross-cutting — memory_written always True
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+class TestMemoryAlwaysRuns:
+
+    async def test_memory_written_true_on_every_run(self):
+        await _drop("int_mem_check")
+        state = _base_state("int_mem_check", {"order_id": 1})
+        result = await compiled.ainvoke(state)
+        assert result["memory_written"] is True
+        assert result["terminal_status"] in ("SUCCESS", "DLQ", "PENDING_REVIEW")
