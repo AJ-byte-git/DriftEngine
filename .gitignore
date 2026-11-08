@@ -49,3 +49,6 @@ Thumbs.db
 
 # ── Local screenshots / reference images ─────────────────────────────────────
 docs/pics/
+
+# ── Local agent workspace (handoff log, tracker) — per-developer, never committed ──
+.claude/
