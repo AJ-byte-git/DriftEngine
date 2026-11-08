@@ -252,7 +252,7 @@ to run it explicitly instead of it happening automatically.
 |---|---|---|
 | FastAPI backend | 8000 | http://localhost:8000 |
 | React dashboard | 9999 | http://localhost:9999 |
-| PostgreSQL | 5432 | localhost:5432 |
+| PostgreSQL (host) | 5433 | localhost:5433 (container-internal: db:5432) |
 
 ---
 

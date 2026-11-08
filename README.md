@@ -885,13 +885,13 @@ Subsequent columns are added by the DDL Agent as drift is detected.
 
 | Service | Technology | Port | Role |
 |---|---|---|---|
-| `db_primary` | PostgreSQL 16 + pgvector | 5432 | Write primary + read pool source |
-| `redis` | Redis 7 | 6379 | Cache, queue, job state, idempotency, circuit breaker state |
+| `db_primary` | PostgreSQL 16 + pgvector | 5433 (host) → 5432 (container) | Write primary + read pool source |
+| `redis` | Redis 7 | 6380 (host) → 6379 (container) | Cache, queue, job state, idempotency, circuit breaker state |
 | `app` | FastAPI + LangGraph workers | 8000 | Application |
 | `prometheus` | Prometheus | 9090 | Metrics scrape |
 | `grafana` | Grafana | 3000 | Dashboards |
 
-**Production only (commented out):** `db_replica` — PostgreSQL 16 streaming replica on port 5433. Full configuration documented in `docker-compose.yml`. Zero application code changes required to activate — swap `replica_pool` DSN only.
+**Production only (commented out):** `db_replica` — PostgreSQL 16 streaming replica on host port 5434. Full configuration documented in `docker-compose.yml`. Zero application code changes required to activate — swap `replica_pool` DSN only.
 
 ### Connection Pools
 

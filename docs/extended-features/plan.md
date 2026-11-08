@@ -11,6 +11,7 @@
 
 - [Architecture Overview](#architecture-overview)
 - [Decision Log](#decision-log)
+- [Amendments (2026-11-08)](#amendments-2026-11-08)
 - [Infrastructure: 3-Database Model](#infrastructure-3-database-model)
 - [Layer 1 — Multi-Source Ingestion & Schema Normalization](#layer-1--multi-source-ingestion--schema-normalization)
 - [Layer 2 — Idempotency & Rate Limiting](#layer-2--idempotency--rate-limiting)
@@ -57,17 +58,17 @@
 │  │  bucket)        │    │ (Redis dedup)    │    │ (queue depth)     │  │
 │  └─────────────────┘    └──────────────────┘    └─────────┬─────────┘  │
 │                                                            │            │
-│                                               202 Accepted + job_id    │
+│                                202 Accepted + job_id (from Phase 3)    │
 └────────────────────────────────────────────────────────────────────────┘
                                                              │
 ┌────────────────────────────────────────────────────────────▼───────────┐
 │  QUEUE LAYER (Redis Streams)                                            │
 │                                                                         │
 │  ┌──────────────────────────────────────────────────────────────────┐  │
-│  │  Redis Stream: ingestion_jobs                                    │  │
-│  │  Consumer Group: graph_workers                                   │  │
+│  │  Redis Streams: ingestion_jobs:{worker_id}  (one per worker)     │  │
+│  │  Own consumer group per stream; enqueue picks stream by hash     │  │
 │  │                                                                  │  │
-│  │  Worker 1 │ Worker 2 │ Worker 3 │ ... │ Worker N                │  │
+│  │  Worker 0 │ Worker 1 │ Worker 2 │ ... │ Worker N-1 (`worker` svc)│  │
 │  │  (each runs full LangGraph graph independently)                  │  │
 │  └──────────────────────────────────────────────────────────────────┘  │
 └─────────────────────────────────────────────────────────────────────────┘
@@ -122,8 +123,66 @@
 | 5 | Load balancing layer | Queue layer (multiple graph workers) | Graph execution is the bottleneck; worker pool scales it horizontally |
 | 6 | Replication model | Async | Primary ACKs immediately; replica catches up; acceptable for read-replica use case |
 | 7 | Queue backend | Redis Streams | Already adding Redis; consumer groups give exactly the worker pool semantics needed |
-| 8 | API response model | Async job (202 + polling) | Blocking on 30–45s LLM calls is not acceptable; job pattern decouples ingestion from execution |
-| 9 | Distributed DDL serialization | Consistent hashing of `target_table` to fixed worker | Preserves existing per-table asyncio.Lock FCFS guarantee across worker pool without TTL/heartbeat complexity of Redis SETNX |
+| 8 | API response model | Async job (202 + polling) from **Phase 3**; `POST /ingest/sync` kept permanently for dev/demo | Blocking on 30–45s LLM calls is not acceptable; job pattern decouples ingestion from execution. Phase 2 keeps `/ingest` synchronous (see Amendment A1) |
+| 9 | Distributed DDL serialization | Consistent hashing of `target_table` to a fixed worker, one Redis stream per worker | Preserves existing per-table asyncio.Lock FCFS guarantee across worker pool without TTL/heartbeat complexity of Redis SETNX; per-worker streams because `XREADGROUP` cannot filter by field (see Amendment A3) |
+
+---
+
+## Amendments (2026-11-08)
+
+> These amendments were agreed after the original plan and design review, and are tracked in
+> `docs/progress/master-tracker.md` (Agreed decisions). Where an amendment conflicts with text
+> elsewhere in this document, **the amendment wins** and the affected section has been edited
+> inline to match. `docs/extended-features/design-review.md` is a historical record and is not
+> updated.
+
+**A1 — Async ingest boundary.**
+`POST /ingest` returns `202` + `job_id` **only from Phase 3**. Until then (Phase 2) it keeps today's
+synchronous behaviour. `POST /ingest/sync` is retained permanently for dev and demo, with today's
+response shape including the `trace_*` fields. The worker stores the same `trace_*` serialisation
+inside the job result (`job:{id}:result` and `ingestion_jobs.result`).
+
+**A2 — Jobs API additions.**
+Add `GET /jobs` — a paginated list filterable by `status` and `target_table` (Layer 9 table, Phase 6).
+Workers run the graph via `compiled.astream()` and write `current_node` plus per-node progress to
+Redis (`job:{id}:progress`). `GET /jobs/{job_id}` returns `current_node`.
+
+**A3 — Per-worker streams.**
+`XREADGROUP` cannot filter by a field, so there is **one stream per worker**,
+`ingestion_jobs:{worker_id}`, each with its own consumer group. The enqueue step picks the stream by
+consistent hash of `target_table`. PEL reclaim stays within the same stream.
+
+**A4 — Worker topology.**
+A separate `worker` compose service (same image as `app`) runs `worker_manager` with `WORKER_COUNT`
+asyncio tasks. The `app` service only enqueues.
+
+**A5 — Queue depth.**
+`queue_depth` is derived from `XLEN` and `XPENDING` across the worker streams. The `INCR`/`DECR`
+counter is removed (Backpressure guard, Redis key table).
+
+**A6 — `DB_UNAVAILABLE` flow.**
+`connectivity_guard_node` → END directly, so `memory_node` is skipped. The worker sees
+`terminal_status == "DB_UNAVAILABLE"`, sets the job back to `PENDING`, and re-queues it after 30s.
+After 3 attempts the job becomes `CRASHED`. The `memory_node` `DB_UNAVAILABLE` branch stays as a
+defensive no-op.
+
+**A7 — Test infrastructure.**
+Redis-dependent tests use the real `driftengine` Redis container (host port 6380) on a dedicated DB
+index (15), flushed per test. No Redis mocks, no fakeredis.
+
+**A8 — Phase 1 checklist.**
+"Configure PostgreSQL streaming replication" is replaced by "Commented-out `db_replica` service block
+(documentation only)". The `GraphState` and `memory_node` items move from Phase 4 into Phase 1, matching
+HANDOFF. Phase 4 keeps `connectivity_guard_node` wiring.
+
+**A9 — Ports and naming.**
+Compose project name is `driftengine` (pinned via top-level `name:` in `docker-compose.yml`).
+Host ports: Postgres **5433**, Redis **6380**, app 8000, Prometheus 9090, Grafana 3000. Container-internal
+addresses are unchanged (`db:5432`, `redis:6379`). Ports 5432 and 6379 on the host belong to unrelated
+containers and must never be targeted.
+
+**A10 — References.**
+Every reference to the legacy agent-rules file is replaced by `docs/architecture/agent-guide.md`.
 
 ---
 
@@ -141,7 +200,7 @@
 - `vector_semantic_graph` — pgvector cross-table relationships
 - `ingestion_jobs` — job state table (write side)
 
-**CP guarantee enforced here:** InspectorAgent checks DB reachability before any graph execution begins. If primary is unreachable, job moves to `PENDING` state — never executes with stale schema.
+**CP guarantee enforced here:** `connectivity_guard_node` checks DB reachability before any graph execution begins. If primary is unreachable, the graph ends with `DB_UNAVAILABLE`; the worker sets the job back to `PENDING` and re-queues it after 30s (max 3 attempts, then `CRASHED`) — never executes with stale schema.
 
 ### Database 2 — PostgreSQL Read Pool (CQRS Separation)
 
@@ -169,12 +228,15 @@
 | `idempotency:ddl:{sha256_of_drift_fingerprint}` | DDL dedup — skip re-migration if same schema drift already handled | 1 hour |
 | `idempotency:req:{client_supplied_key}` | Request retry dedup — client-supplied `X-Idempotency-Key` | 24 hours |
 | `ratelimit:{source_id}:{window}` | Token bucket per source | 1 minute window |
-| `job:{job_id}:status` | Job state (PENDING/RUNNING/DONE/FAILED) | 48 hours |
-| `job:{job_id}:result` | Final job result payload | 48 hours |
+| `ingestion_jobs:{worker_id}` | Redis Stream — one per worker, each with its own consumer group | No TTL (trimmed by `MAXLEN`) |
+| `job:{job_id}:status` | Job state (PENDING/RUNNING/SUCCESS/FAILED/CRASHED) | 48 hours |
+| `job:{job_id}:progress` | `current_node` + per-node progress, written by the worker while streaming the graph | 48 hours |
+| `job:{job_id}:result` | Final job result payload (includes the `trace_*` fields) | 48 hours |
 | `schema_cache:{table_name}` | Hot schema snapshot (column name → PG type) | 30 seconds |
 | `circuit:{provider}:state` | Circuit breaker state (CLOSED/OPEN/HALF_OPEN) | No TTL (managed) |
 | `circuit:{provider}:failure_count` | Failure counter for circuit breaker | 60 second window |
-| `queue_depth` | Current ingestion queue depth counter | No TTL |
+
+> There is no `queue_depth` key. Queue depth is derived on demand from `XLEN` + `XPENDING` across the worker streams (Amendment A5).
 
 ---
 
@@ -211,6 +273,8 @@ POST /ingest
   → schema_normalizer.validate(NormalizedPayload)
   → pass to gateway layer
 ```
+
+> **Phase 2:** `POST /ingest` stays synchronous — after the gateway checks it invokes the graph in-process and returns today's response shape. **Phase 3:** `POST /ingest` instead enqueues and returns `202` + `job_id`; `POST /ingest/sync` keeps the synchronous behaviour permanently for dev and demo (Amendment A1).
 
 ---
 
@@ -279,7 +343,7 @@ Where `drift_fingerprint` is computed from the detected drift items — not the 
 **Goal:** Prevent unbounded queue growth when workers are slower than producers.
 
 **Mechanism:**
-- `INCR queue_depth` on enqueue, `DECR` on worker pickup
+- `queue_depth` is **derived, not counted**: `sum(XLEN(stream) for each worker stream)` (queued) plus `XPENDING` summary counts across the same streams (delivered, un-ACKed). No `INCR`/`DECR` counter exists — a counter drifts on worker crash or lost ACK; stream state cannot.
 - If `queue_depth > MAX_QUEUE_DEPTH` (configurable, default 500) → return `503 Service Unavailable` with `Retry-After: 30`
 
 **This is the system saying "I am at capacity" — a hard CP-consistent backpressure signal.**
@@ -302,39 +366,47 @@ Redis Streams provide:
 
 ```
 PENDING   → job enqueued in Redis Stream, idempotency key written
-RUNNING   → worker claims job via XREADGROUP, sets job:{id}:status = RUNNING
+RUNNING   → worker claims job via XREADGROUP on its own stream, sets job:{id}:status = RUNNING,
+            streams the graph (compiled.astream) and writes current_node to job:{id}:progress
 SUCCESS   → graph completes, worker writes result, ACKs stream entry
 FAILED    → graph terminal_status DLQ or PENDING_REVIEW, worker writes result, ACKs
-CRASHED   → worker dies, PEL entry reclaimed by another worker after 60s timeout
+PENDING   → graph ended with DB_UNAVAILABLE: worker ACKs, sets status back to PENDING and
+            re-queues the job after 30s (attempt counter carried in the new stream entry)
+CRASHED   → (a) DB_UNAVAILABLE on the 3rd attempt, or (b) worker dies and the PEL entry has been
+            reclaimed 3 times (each reclaim by the same worker's stream after the 60s timeout)
 ```
 
 ### Endpoints
 
 | Method | Path | Description |
 |---|---|---|
-| `POST /ingest` | | Accept payload, return `{job_id, status: "PENDING"}` (202) |
-| `GET /jobs/{job_id}` | | Poll job status and result |
-| `GET /jobs/{job_id}/result` | | Full result once terminal |
-| `GET /queue/depth` | | Current queue depth (ops visibility) |
+| `POST /ingest` | | Phase 2: synchronous, today's response shape. **From Phase 3:** accept payload, return `{job_id, status: "PENDING"}` (202) |
+| `POST /ingest/sync` | | Synchronous ingest, today's response shape incl. `trace_*` fields. Kept permanently for dev/demo (added in Phase 3 when `/ingest` flips to 202) |
+| `GET /jobs/{job_id}` | | Poll job status, `current_node` and result |
+| `GET /jobs/{job_id}/result` | | Full result once terminal (same `trace_*` serialisation as `/ingest/sync`) |
+| `GET /jobs` | | Paginated job list, filterable by `status` and `target_table` (Phase 6, replica pool — see Layer 9) |
+| `GET /queue/depth` | | Current queue depth, derived from `XLEN` + `XPENDING` across worker streams (ops visibility) |
 
 ### Worker Pool
 
 **`app/workers/graph_worker.py`**
-- Each worker runs as an independent asyncio task (or process)
-- Claims one job at a time from the consumer group
-- Runs `compiled.ainvoke(initial_state)` 
-- Writes result to Redis (`job:{id}:result`) and to `ingestion_jobs` table on primary
+- Each worker runs as an independent asyncio task, reading only its own stream `ingestion_jobs:{worker_id}`
+- Claims one job at a time from its stream's consumer group
+- Runs the graph via `compiled.astream(initial_state)`; after each node update it writes `current_node` and per-node progress to `job:{id}:progress`, and keeps the final state for the result
+- Writes result (including the `trace_*` fields, same serialisation as `/ingest/sync`) to Redis (`job:{id}:result`) and to `ingestion_jobs` table on primary
 - ACKs the stream entry on completion
-- On crash/timeout: PEL reclaim by sibling worker
+- On `terminal_status == "DB_UNAVAILABLE"`: ACK, set job `PENDING`, re-queue after 30s; after 3 attempts set `CRASHED`
+- On crash/timeout: PEL reclaim of the **same stream's** entries (never another worker's stream)
 
 **`app/workers/worker_manager.py`**
-- Spawns N workers on startup (configurable via `WORKER_COUNT` env var, default 3)
+- Runs in the separate `worker` compose service (same image as `app`; see Docker Compose topology). The `app` service only enqueues
+- Spawns N workers on startup as asyncio tasks (configurable via `WORKER_COUNT` env var, default 3) and creates each worker's stream + consumer group
 - Health-checks each worker coroutine
 - Restarts crashed workers
 
 ### Load Balancing at Queue Layer
 
-Redis Streams consumer group distributes jobs across workers in round-robin by default. Workers self-select the next available job — this is pull-based load balancing. No external load balancer needed at this layer.
+Load is distributed by **consistent hashing at enqueue time**, not by consumer-group round-robin: the enqueue step hashes `target_table` to a worker index and `XADD`s to that worker's stream (`ingestion_jobs:{worker_id}`). Each worker then pulls from its own stream (pull-based within the worker). Round-robin across a shared stream is deliberately not used — it would break per-table DDL serialization (see next section). No external load balancer needed at this layer.
 
 ---
 
@@ -373,17 +445,19 @@ def assign_worker(target_table: str, worker_count: int) -> int:
     # Consistent hash: table name → worker index
     return int(hashlib.md5(target_table.encode()).hexdigest(), 16) % worker_count
 
-# When enqueuing a job, tag it with its assigned worker:
+# When enqueuing a job, pick the destination stream by consistent hash:
 worker_id = assign_worker(target_table, WORKER_COUNT)
-# Redis Stream entry includes: {"job_id": ..., "target_table": ..., "worker_id": worker_id}
+await redis.xadd(f"ingestion_jobs:{worker_id}", {"job_id": ..., "target_table": ..., "attempt": 1})
 
-# Each worker only reads jobs tagged with its own worker_id:
-# XREADGROUP GROUP graph_workers worker_{N} — filtered by worker_id field
+# Each worker reads ONLY its own stream, with that stream's own consumer group:
+# XREADGROUP GROUP graph_workers:{worker_id} worker_{worker_id} STREAMS ingestion_jobs:{worker_id} >
 ```
 
-**Worker startup:** `worker_manager.py` spawns `WORKER_COUNT` workers (default 3). Each worker is assigned an index (0, 1, 2). Each worker reads only stream entries where `worker_id == its own index`.
+**Why one stream per worker:** `XREADGROUP` cannot filter entries by a field value — a single shared stream with a `worker_id` field would deliver entries to whichever consumer asked next, silently breaking table ownership. Physical separation (one stream, one consumer group, one consumer per worker) makes the ownership contract structural rather than conventional.
 
-**Behaviour on worker crash:** PEL reclaim reassigns the job to the same `worker_id` — not to any worker. `worker_manager.py` restarts the crashed worker before reclaiming its PEL entries, ensuring the table ownership contract is maintained during recovery.
+**Worker startup:** `worker_manager.py` (in the `worker` compose service) spawns `WORKER_COUNT` workers (default 3). Each worker is assigned an index (0, 1, 2), creates/attaches to its stream `ingestion_jobs:{index}` and consumer group, and reads nothing else.
+
+**Behaviour on worker crash:** PEL reclaim (`XAUTOCLAIM`) is performed **within the same stream** — a job is never moved to another worker's stream. `worker_manager.py` restarts the crashed worker before reclaiming its PEL entries, ensuring the table ownership contract is maintained during recovery.
 
 **Tradeoff acknowledged:** If one table receives a disproportionate share of traffic (hot table), its assigned worker becomes a bottleneck. This is acceptable at this scale — the system is designed for schema migration workloads where DDL events are rare, not for high-frequency OLTP throughput. For a hot-table scenario at production scale, the upgrade path is sharding by `(target_table, payload_hash)` range — documented as a future improvement, not implemented here.
 
@@ -400,10 +474,10 @@ Existing 7-node graph is preserved exactly. Extensions:
 ### Changes to existing nodes
 
 - Every node function wraps its logic in an OpenTelemetry span
-- `inspector_node.py` — adds connectivity check before any DB query (fail fast if primary unreachable)
+- `connectivity_guard_node.py` — **new** graph entry node (runs before `inspector`); on an unreachable primary the graph goes straight to END with `DB_UNAVAILABLE` (see GraphState Extensions)
 - `semantic_node.py` — schema cache read from Redis before querying primary (pre-DDL only)
 - `execution_node.py` — schema cache invalidated after successful DDL commit
-- `memory_node.py` — handles `"DB_UNAVAILABLE"` terminal status (see GraphState Extensions below)
+- `memory_node.py` — handles `"DB_UNAVAILABLE"` terminal status as a defensive no-op (see GraphState Extensions below)
 
 ---
 
@@ -468,7 +542,7 @@ Every node and router that branches on `terminal_status` must be updated to hand
 
 ### MemoryAgent — `DB_UNAVAILABLE` Handling
 
-When `terminal_status == "DB_UNAVAILABLE"`, MemoryAgent must:
+In the normal flow `memory_node` is **never reached** with `DB_UNAVAILABLE`: `connectivity_guard_node` routes directly to END (Amendment A6). This branch is a defensive no-op that guarantees a mis-wired graph can never write to an unreachable primary. When `terminal_status == "DB_UNAVAILABLE"`, MemoryAgent must:
 - **Skip all pgvector writes** — the primary was unreachable; writing to it is unsafe
 - **Log the partition event** — `logger.warning("connectivity_guard: primary unreachable, job_id=%s", state["job_id"])`
 - **Set `memory_written: False`** — do not claim the write succeeded
@@ -520,8 +594,10 @@ async def connectivity_guard_node(state: GraphState) -> GraphState:
     # SELECT 1 with 2s timeout
     # On success → set db_reachable = True, continue to inspector
     # On failure → set db_reachable = False, terminal_status = "DB_UNAVAILABLE"
-    # Supervisor routes DB_UNAVAILABLE directly to END
+    # Supervisor routes DB_UNAVAILABLE directly to END — memory_node is skipped
 ```
+
+**Worker handling of `DB_UNAVAILABLE`:** the graph ends with `terminal_status == "DB_UNAVAILABLE"`. `graph_worker.py` ACKs the stream entry, sets the job back to `PENDING`, and re-queues it (new entry on the same worker stream, `attempt` incremented) after 30s. After 3 attempts the job becomes `CRASHED`. No DDL, INSERT or memory write has occurred on any of these attempts.
 
 **What this guarantees:** The primary was reachable at the moment graph execution began. Jobs are never dispatched against an unreachable database.
 
@@ -595,7 +671,7 @@ CREATE INDEX idx_ingestion_jobs_table_status
 - TTL: 30 seconds (reduced from 5 minutes — schema data staleness is a correctness problem, not a performance inconvenience)
 - Value: JSON-serialized `{column_name: pg_type}` dict
 
-**Scope contract — critical:** The schema cache is read **only in `semantic_node.py`** (pre-DDL, for cross-table relationship hints). It is **never used in `insert_builder.py`** or anywhere in INSERT construction. The `insert_builder.py` contract (from `AGENT_NEW.md`) requires a live re-query of `information_schema.columns` after every DDL commit — this must never be bypassed by the cache. A cache miss is always safe — it falls back to a primary read.
+**Scope contract — critical:** The schema cache is read **only in `semantic_node.py`** (pre-DDL, for cross-table relationship hints). It is **never used in `insert_builder.py`** or anywhere in INSERT construction. The `insert_builder.py` contract (from `docs/architecture/agent-guide.md`) requires a live re-query of `information_schema.columns` after every DDL commit — this must never be bypassed by the cache. A cache miss is always safe — it falls back to a primary read.
 
 **Why this matters:** `execution_node.py` re-queries `information_schema` after DDL commits to build the INSERT column list. If the cache were consulted here instead, a DDL commit that added a column would produce an INSERT missing that column — a silent correctness failure. The cache is a read-optimisation for the semantic layer only.
 
@@ -645,8 +721,9 @@ HALF_OPEN (probe)
 
 Before any graph execution:
 1. `SELECT 1` against primary with 2s timeout
-2. On failure → do not execute graph → set job status `PENDING` → job re-queued after 30s
-3. Log partition event with timestamp
+2. On failure → do not execute graph → `connectivity_guard_node` sets `terminal_status = "DB_UNAVAILABLE"` and the graph goes directly to END (`memory_node` skipped)
+3. The worker sets the job back to `PENDING` and re-queues it after 30s; after 3 attempts the job becomes `CRASHED`
+4. Log partition event with timestamp
 
 **What this enforces:** No graph execution against an unreachable primary. It does not prevent DDL races between workers — that is handled by consistent hashing (see Distributed DDL Serialization section).
 
@@ -656,7 +733,7 @@ Before any graph execution:
 
 If a worker dies mid-job:
 - Redis Stream PEL holds the unclaimed message
-- `worker_manager.py` reclaims PEL entries older than 60s and re-queues them
+- `worker_manager.py` reclaims PEL entries older than 60s **within the same worker stream** and re-queues them
 - Job status transitions: `RUNNING → PENDING` on reclaim
 - Max reclaim attempts: 3 (after that → `CRASHED` status, manual intervention)
 
@@ -752,7 +829,8 @@ Three panels:
 | `GET /schema/{table}/columns` | Replica pool | Public API |
 | `GET /dlq` | Replica pool | Public API |
 | `GET /dlq/{id}` | Replica pool | Public API |
-| `GET /jobs/{job_id}` | Redis first, replica fallback | Public API |
+| `GET /jobs/{job_id}` | Redis first (incl. `current_node`), replica fallback | Public API |
+| `GET /jobs` | Replica pool (`ingestion_jobs`) — paginated, filter by `status` and `target_table` | Public API |
 | `GET /metrics/drift-summary` | Replica pool | Public API |
 
 ### New Read Router
@@ -782,12 +860,12 @@ app/
 │   ├── __init__.py
 │   ├── idempotency.py            ← SHA-256 dedup via Redis
 │   ├── rate_limiter.py           ← Token bucket per source_id via Redis
-│   └── backpressure.py           ← Queue depth guard, 503 response
+│   └── backpressure.py           ← Queue depth guard (XLEN + XPENDING across worker streams), 503 response
 │
 ├── workers/
 │   ├── __init__.py
-│   ├── graph_worker.py           ← Claims job from Redis Stream, runs graph
-│   └── worker_manager.py         ← Spawns N workers, restarts crashed ones
+│   ├── graph_worker.py           ← Claims job from its own stream, runs graph via astream, writes current_node
+│   └── worker_manager.py         ← Entry point of the `worker` container: spawns N workers, restarts crashed ones
 │
 ├── resilience/
 │   ├── __init__.py
@@ -807,7 +885,7 @@ app/
 ├── routers/
 │   ├── dashboard.py              ← existing
 │   ├── read_api.py               ← NEW: all CQRS read endpoints (replica pool)
-│   └── jobs_api.py               ← NEW: job status / result polling endpoints
+│   └── jobs_api.py               ← NEW: GET /jobs/{id} (+ current_node), /result, GET /jobs list, /queue/depth
 │
 └── db/
     ├── connection.py             ← extended: primary_pool + replica_pool
@@ -818,25 +896,33 @@ app/
 
 ## Updated Docker Compose Topology
 
+Compose project name: **`driftengine`** (pinned via top-level `name: driftengine`). Containers are
+`driftengine-<service>-1`; the Postgres volume is `driftengine_pgdata`. Host ports are remapped so the
+stack never collides with unrelated containers on 5432 / 6379.
+
 ```
-Services:
-  db_primary      PostgreSQL 16 + pgvector   port 5432   write primary + read pool source
-  # db_replica    PostgreSQL 16              port 5433   PRODUCTION ONLY — async streaming replica
+Services (host port → container port):
+  db              PostgreSQL 16 + pgvector   5433 → 5432   write primary + read pool source
+  # db_replica    PostgreSQL 16              5434 → 5432   COMMENTED OUT — documentation only (production async streaming replica)
   #               Requires: wal_level=replica, max_wal_senders=3 on primary
   #               Requires: recovery.conf / primary_conninfo on replica
   #               Requires: dedicated replicator role in pg_hba.conf
   #               replica_pool DSN swap in app/db/connection.py is the only app change needed
-  redis           Redis 7                    port 6379   cache + queue + state
-  app             FastAPI + workers          port 8000   application
-  prometheus      Prometheus                 port 9090   metrics scrape
-  grafana         Grafana                    port 3000   dashboards
+  redis           Redis 7                    6380 → 6379   cache + streams + job state
+  app             FastAPI (enqueues only)    8000 → 8000   HTTP API; no graph workers in this process
+  worker          same image as `app`        —             runs worker_manager: WORKER_COUNT asyncio
+                                                           workers, one Redis stream each
+  prometheus      Prometheus                 9090 → 9090   metrics scrape
+  grafana         Grafana                    3000 → 3000   dashboards
+
+Container-internal addresses (unchanged): db:5432, redis:6379
 
 Networks:
-  backend         db_primary, redis, app (internal)
-  observability   app, prometheus, grafana (internal)
+  backend         db, redis, app, worker (internal)
+  observability   app, worker, prometheus, grafana (internal)
 
 Volumes:
-  pg_primary_data
+  pgdata          → driftengine_pgdata
   redis_data
   prometheus_data
   grafana_data
@@ -850,7 +936,7 @@ Volumes:
 
 | Scenario | System Behaviour | Justification |
 |---|---|---|
-| Primary DB unreachable | Job queued as PENDING, graph does not execute | Connectivity guard fires — schema state must be authoritative before migration |
+| Primary DB unreachable | Graph ends `DB_UNAVAILABLE`; job set back to PENDING and re-queued after 30s (3 attempts, then CRASHED); graph does not execute | Connectivity guard fires — schema state must be authoritative before migration |
 | Replica unreachable | Read endpoints return 503 | Dashboard reads refused rather than served stale |
 | Redis unreachable | Rate limiter bypassed (fail open), idempotency skipped, circuit breaker state lost | Redis is not on the critical write path; schema writes still go to primary |
 | LLM provider unreachable | Circuit breaker OPEN, affected jobs DLQ'd | Availability of LLM path sacrificed; system continues for rule-based paths |
@@ -862,12 +948,16 @@ Volumes:
 
 ## Implementation Phases
 
+> **Test infrastructure (Amendment A7):** Redis-dependent tests use the real `driftengine` Redis container (host port 6380) on a dedicated DB index (15), flushed per test. Postgres tests use the `etl_test` database on host port 5433. Never point tests at host ports 5432 / 6379.
+
 ### Phase 1 — Infrastructure Setup (Week 1)
-- [ ] Add `redis`, `prometheus`, `grafana` to Docker Compose
-- [ ] Configure PostgreSQL streaming replication (primary → replica)
+- [ ] Add `redis`, `prometheus`, `grafana` to Docker Compose (project `driftengine`; host ports 6380 / 9090 / 3000)
+- [ ] Commented-out `db_replica` service block (documentation only)
 - [ ] Extend `app/db/connection.py` with `primary_pool` and `replica_pool`
 - [ ] Add `ingestion_jobs` table + indexes to `metadata_tables.py`
-- [ ] Basic Redis connectivity via `redis.asyncio`
+- [ ] Basic Redis connectivity via `redis.asyncio` (`REDIS_URL`, `get_redis()` helper in `app/cache/__init__.py`)
+- [ ] Update `app/graph/state.py` — add `source_id`, `job_id`, `db_reachable` fields; promote `terminal_status` to `TerminalStatus` Literal
+- [ ] Update `app/graph/nodes/memory_node.py` — add `DB_UNAVAILABLE` branch (defensive no-op)
 
 ### Phase 2 — Ingestion & Gateway Layer (Week 1–2)
 - [ ] `app/ingestion/source_router.py`
@@ -880,23 +970,27 @@ Volumes:
 - [ ] `app/gateway/rate_limiter.py`
 - [ ] `app/gateway/backpressure.py`
 - [ ] Update `app/main.py` webhook route to use new layers
-- [ ] `POST /ingest` returns 202 + `job_id`
+- [ ] `POST /ingest` **stays synchronous** (today's response shape) — the 202 flow arrives in Phase 3
 
 ### Phase 3 — Async Worker Queue (Week 2)
 - [ ] `app/workers/graph_worker.py`
 - [ ] `app/workers/worker_manager.py` — consistent hashing assignment + worker spawn
-- [ ] Redis Streams consumer group setup with per-worker `worker_id` filtering
-- [ ] `GET /jobs/{job_id}` and `GET /jobs/{job_id}/result` endpoints
-- [ ] Worker crash recovery (PEL reclaim → restart crashed worker first, then reclaim)
+- [ ] Separate `worker` compose service (same image) running `worker_manager` with `WORKER_COUNT` asyncio tasks; `app` only enqueues
+- [ ] One Redis stream per worker (`ingestion_jobs:{worker_id}`), each with its own consumer group; enqueue picks the stream by consistent hash
+- [ ] Workers run the graph via `compiled.astream()` and write `current_node` / per-node progress to `job:{id}:progress`
+- [ ] `queue_depth` derived from `XLEN` + `XPENDING` across worker streams (no `INCR`/`DECR` counter); `GET /queue/depth`
+- [ ] `GET /jobs/{job_id}` (returns `current_node`) and `GET /jobs/{job_id}/result` endpoints
+- [ ] `POST /ingest` → 202 + `job_id`; add `POST /ingest/sync` (today's response shape incl. `trace_*`); worker stores the same `trace_*` serialisation in the job result
+- [ ] `DB_UNAVAILABLE` handling: set job `PENDING`, re-queue after 30s, `CRASHED` after 3 attempts
+- [ ] Worker crash recovery (PEL reclaim within the same stream → restart crashed worker first, then reclaim)
 
 ### Phase 4 — Resilience Layer (Week 2–3)
 - [ ] `app/resilience/circuit_breaker.py` (Redis-backed state)
 - [ ] `app/resilience/connectivity_guard.py`
 - [ ] `app/resilience/retry.py`
-- [ ] Update `app/graph/state.py` — add `source_id`, `job_id`, `db_reachable` fields; promote `terminal_status` to `TerminalStatus` Literal
-- [ ] Update `app/graph/nodes/memory_node.py` — add `DB_UNAVAILABLE` branch
 - [ ] Wire circuit breaker into `llm_agent.py` and `embeddings.py`
-- [ ] Wire connectivity guard as `connectivity_guard_node` into LangGraph supervisor
+- [ ] Wire connectivity guard as `connectivity_guard_node` into LangGraph supervisor (entry node; `DB_UNAVAILABLE` → END directly, `memory_node` skipped)
+- [ ] *(GraphState fields, `TerminalStatus` and the `memory_node` `DB_UNAVAILABLE` branch moved to Phase 1 — Amendment A8)*
 
 ### Phase 5 — Caching Layer (Week 3)
 - [ ] `app/cache/schema_cache.py`
@@ -905,6 +999,7 @@ Volumes:
 
 ### Phase 6 — CQRS Read Layer (Week 3)
 - [ ] `app/routers/read_api.py` using `replica_pool`
+- [ ] `GET /jobs` — paginated list from `ingestion_jobs` on `replica_pool`, filterable by `status` and `target_table`
 - [ ] All read endpoints with `X-Data-Source` and `X-Replica-Lag-Ms` headers
 - [ ] Replica lag monitoring query
 
@@ -917,7 +1012,7 @@ Volumes:
 - [ ] Verify spans appear in stdout during local test run
 
 ### Phase 8 — Integration & Stress Test (Week 4)
-- [ ] Update `AGENT_NEW.md` and `HANDOFF.md` with new architecture
+- [ ] Update `docs/architecture/agent-guide.md` and `HANDOFF.md` with new architecture
 - [ ] Re-run stress test (all 50 payloads) against new stack
 - [ ] Verify: 3-source ingestion, queue worker distribution, circuit breaker triggering, replica reads, Grafana panels live
 

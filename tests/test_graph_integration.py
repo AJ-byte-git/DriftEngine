@@ -29,7 +29,7 @@ from app.queue.fcfs import reset_locks
 
 TEST_DSN = os.getenv(
     "TEST_POSTGRES_DSN",
-    "postgresql://etl_user:etl_pass@localhost:5432/etl_test",
+    "postgresql://etl_user:etl_pass@localhost:5433/etl_test",
 )
 
 # psycopg3 pool DSN uses plain postgresql:// (not postgresql+psycopg://)

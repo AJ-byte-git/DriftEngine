@@ -16,7 +16,7 @@ Provides:
 Environment:
   Tests require a real PostgreSQL 16 + pgvector instance.
   Set TEST_POSTGRES_DSN in the environment (or .env.test).
-  Default: postgresql://etl_user:etl_pass@localhost:5432/etl_test
+  Default: postgresql://etl_user:etl_pass@localhost:5433/etl_test
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ import pytest_asyncio
 # ── Test DSN ──────────────────────────────────────────────────────────────────
 TEST_DSN = os.getenv(
     "TEST_POSTGRES_DSN",
-    "postgresql://etl_user:etl_pass@localhost:5432/etl_test",
+    "postgresql://etl_user:etl_pass@localhost:5433/etl_test",
 )
 
 # Fixed mock vectors — always 768-dim.
