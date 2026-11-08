@@ -601,6 +601,68 @@ class TestSemanticGraph:
         confidences = [h.confidence for h in hints]
         assert confidences == sorted(confidences, reverse=True)
 
+    async def test_no_self_referential_hints(self, db_conn):
+        """get_graph_hints() never returns a hint where source_table == related_table.
+
+        Covers both guards (HANDOFF Entry 14):
+          1. loop guard   — ``candidate_table != target_table`` in the _id heuristic
+          2. return filter — ``h.source_table != h.related_table`` before return
+        """
+        await self._bootstrap_graph_tables(db_conn)
+
+        # 'orders' has an `id` PK, exactly like every bootstrapped table — without
+        # the guards, orders.order_id would infer an FK back to orders.id.
+        await db_conn.execute(
+            "CREATE TABLE IF NOT EXISTS orders (id BIGSERIAL PRIMARY KEY, order_id BIGINT)"
+        )
+
+        # ── Guard 1: loop guard ───────────────────────────────────────────────
+        # Spy on the connection so we can prove the heuristic never even looks up
+        # the target table itself (not merely that the filter removed the result).
+        class _SpyConn:
+            def __init__(self, conn):
+                self._conn = conn
+                self.fk_lookups: list[str] = []
+
+            async def execute(self, query, params=None):
+                if "information_schema.columns" in query:
+                    self.fk_lookups.append(params[0])
+                return await self._conn.execute(query, params)
+
+        spy = _SpyConn(db_conn)
+        items = [DriftItem("order_id", DriftType.NEW_SCALAR, "BIGINT", None, "1")]
+        hints = await get_graph_hints("orders", items, spy)
+
+        assert "orders" not in spy.fk_lookups, "loop guard did not skip candidate == target"
+        assert "order" in spy.fk_lookups, "heuristic should still check other candidates"
+        assert all(h.source_table != h.related_table for h in hints)
+
+        # ── Guard 2: return-point filter ──────────────────────────────────────
+        # Seed a self-referential row directly in vector_semantic_graph (rolled
+        # back with the test transaction). Query 1 returns it; only the return
+        # filter can remove it.
+        await db_conn.execute(
+            """
+            INSERT INTO vector_semantic_graph
+                (source_table, source_column, related_table, related_column,
+                 relationship_type, confidence, embedding)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::vector)
+            """,
+            ("orders", "order_id", "orders", "id",
+             "INFERRED_FK", 0.99, MOCK_VECTOR_GEMINI),
+        )
+        cur = await db_conn.execute(
+            "SELECT count(*) FROM vector_semantic_graph "
+            "WHERE source_table = related_table"
+        )
+        assert (await cur.fetchone())[0] == 1, "self-referential row was not seeded"
+
+        hints = await get_graph_hints("orders", items, db_conn)
+        assert all(h.source_table != h.related_table for h in hints)
+        assert not any(
+            h.source_table == "orders" and h.related_table == "orders" for h in hints
+        )
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # embeddings.py — unit tests with mocked providers
