@@ -46,3 +46,6 @@ node_modules/
 *.swp
 *.swo
 Thumbs.db
+
+# ── Local screenshots / reference images ─────────────────────────────────────
+docs/pics/
