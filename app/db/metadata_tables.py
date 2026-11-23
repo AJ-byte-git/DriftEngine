@@ -136,6 +136,37 @@ CREATE INDEX IF NOT EXISTS idx_analysis_sessions_triggered_at
     ON analysis_sessions(triggered_at DESC);
 """
 
+# ── 7. Ingestion Jobs (extended architecture — job state, write side) ────────
+# Schema per docs/extended-features/plan.md § Layer 5.
+_CREATE_INGESTION_JOBS_TABLE = """
+CREATE TABLE IF NOT EXISTS ingestion_jobs (
+    id              TEXT PRIMARY KEY,
+    source_id       TEXT        NOT NULL,
+    target_table    TEXT        NOT NULL,
+    raw_payload     JSONB       NOT NULL,
+    status          TEXT        NOT NULL,
+    terminal_status TEXT,
+    terminal_reason TEXT,
+    enqueued_at     TIMESTAMPTZ DEFAULT NOW(),
+    started_at      TIMESTAMPTZ,
+    completed_at    TIMESTAMPTZ,
+    worker_id       TEXT,
+    result          JSONB
+);
+"""
+
+# "All FAILED jobs in the last hour" — ops dashboard and DLQ queries.
+_CREATE_INGESTION_JOBS_STATUS_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_status_enqueued
+    ON ingestion_jobs (status, enqueued_at DESC);
+"""
+
+# "All jobs for a given table, by status" — worker assignment and audit reads.
+_CREATE_INGESTION_JOBS_TABLE_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_table_status
+    ON ingestion_jobs (target_table, status);
+"""
+
 # ── Ordered bootstrap sequence ────────────────────────────────────────────────
 # Executed in order; every statement is idempotent (IF NOT EXISTS).
 _BOOTSTRAP_STEPS: list[tuple[str, str]] = [
@@ -149,6 +180,9 @@ _BOOTSTRAP_STEPS: list[tuple[str, str]] = [
     ("create vector_semantic_graph index",_CREATE_VECTOR_SEMANTIC_GRAPH_INDEX),
     ("create analysis_sessions",          _CREATE_ANALYSIS_SESSIONS_TABLE),
     ("create analysis_sessions index",    _CREATE_ANALYSIS_SESSIONS_INDEX),
+    ("create ingestion_jobs",             _CREATE_INGESTION_JOBS_TABLE),
+    ("create ingestion_jobs status index",_CREATE_INGESTION_JOBS_STATUS_INDEX),
+    ("create ingestion_jobs table index", _CREATE_INGESTION_JOBS_TABLE_INDEX),
 ]
 
 
