@@ -67,7 +67,8 @@ at their defaults unless you have a reason to change them.
 
 ## 2. Start Docker services
 
-This starts PostgreSQL 16 (with pgvector) and the FastAPI backend together:
+This starts the whole stack — PostgreSQL 16 (with pgvector), Redis 7, the FastAPI
+backend, Prometheus and Grafana — as compose project `driftengine`:
 
 ```bash
 sudo docker compose up --build -d
@@ -82,16 +83,49 @@ Wait for both containers to report healthy:
 sudo docker compose ps
 ```
 
-You should see both services showing `(healthy)`:
+You should see all five services showing `(healthy)`:
 
 ```
-NAME                   STATUS
-...app-1               Up X minutes (healthy)
-...db-1                Up X minutes (healthy)
+NAME                          STATUS
+driftengine-app-1             Up X minutes (healthy)
+driftengine-db-1              Up X minutes (healthy)
+driftengine-redis-1           Up X minutes (healthy)
+driftengine-prometheus-1      Up X minutes (healthy)
+driftengine-grafana-1         Up X minutes (healthy)
 ```
 
 If the `app` container shows `(health: starting)`, wait 15–20 seconds and
-check again. It waits for the database to be ready before starting.
+check again. It waits for the database and Redis to be ready before starting.
+
+> **Prometheus target:** the `driftengine-app` scrape job shows as **DOWN** at
+> http://localhost:9090/targets until the app exposes `/metrics` (extended-architecture
+> Phase 7). That is expected. Grafana (http://localhost:3001, user `admin`, password from
+> `GRAFANA_ADMIN_PASSWORD`, default `admin`) has the Prometheus datasource pre-provisioned
+> and no dashboards yet.
+
+### Local venv (running the tests on the host)
+
+Tests run in a project virtualenv on the host, against the compose stack
+(Postgres on **5433**, Redis on **6380**) — not inside a container:
+
+```bash
+/usr/bin/python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# One-time: the tests use a separate database, etl_test, on the compose Postgres.
+sudo docker compose -p driftengine exec db psql -U etl_user -d etl_db -c "CREATE DATABASE etl_test"
+
+# Point the tests at localhost:5433 (etl_test) and Redis DB 15 on localhost:6380,
+# then run the suite:
+set -a; source .env.test; set +a
+pytest
+```
+
+`.env.test` should contain `TEST_POSTGRES_DSN=postgresql://etl_user:etl_pass@localhost:5433/etl_test`
+and `REDIS_URL=redis://localhost:6380/15`. The Redis tests only ever touch DB 15 and flush
+it before and after each test. Never point anything at `localhost:5432` or `localhost:6379`
+— those belong to unrelated projects.
 
 ---
 
@@ -253,6 +287,9 @@ to run it explicitly instead of it happening automatically.
 | FastAPI backend | 8000 | http://localhost:8000 |
 | React dashboard | 9999 | http://localhost:9999 |
 | PostgreSQL (host) | 5433 | localhost:5433 (container-internal: db:5432) |
+| Redis (host) | 6380 | localhost:6380 (container-internal: redis:6379) |
+| Prometheus | 9090 | http://localhost:9090 |
+| Grafana (host) | 3001 | http://localhost:3001 (container-internal: grafana:3000) |
 
 ---
 

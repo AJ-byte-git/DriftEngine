@@ -885,11 +885,13 @@ Subsequent columns are added by the DDL Agent as drift is detected.
 
 | Service | Technology | Port | Role |
 |---|---|---|---|
-| `db_primary` | PostgreSQL 16 + pgvector | 5433 (host) → 5432 (container) | Write primary + read pool source |
-| `redis` | Redis 7 | 6380 (host) → 6379 (container) | Cache, queue, job state, idempotency, circuit breaker state |
+| `db` | PostgreSQL 16 + pgvector (`pgvector/pgvector:pg16`) | 5433 (host) → 5432 (container) | Write primary + read pool source |
+| `redis` | Redis 7.4 (`redis:7`, digest-pinned) | 6380 (host) → 6379 (container) | Cache, queue, job state, idempotency, circuit breaker state |
 | `app` | FastAPI + LangGraph workers | 8000 | Application |
-| `prometheus` | Prometheus | 9090 | Metrics scrape |
-| `grafana` | Grafana | 3000 | Dashboards |
+| `prometheus` | Prometheus v3.13.5 | 9090 | Metrics scrape (app target DOWN until `/metrics` lands in Phase 7) |
+| `grafana` | Grafana 12.4.15 | 3001 (host) → 3000 (container) | Dashboards (Prometheus datasource provisioned) |
+
+Compose project name is `driftengine`; host ports 5432, 6379 and 3000 belong to unrelated projects and are never used.
 
 **Production only (commented out):** `db_replica` — PostgreSQL 16 streaming replica on host port 5434. Full configuration documented in `docker-compose.yml`. Zero application code changes required to activate — swap `replica_pool` DSN only.
 
