@@ -1,12 +1,22 @@
 """
 app/db/connection.py
 ────────────────────
-Provides the application-wide psycopg3 async connection pool.
+Provides the application-wide psycopg3 async connection pools.
+
+Two pools enforce the CQRS read/write boundary at the application layer
+(docs/extended-features/plan.md § Layer 5):
+
+- ``primary_pool`` — write pool (min=2, max=10).  Used by every graph node and
+  every existing call site via ``get_pool()`` / ``get_connection()``.
+- ``replica_pool`` — read pool (min=2, max=20).  Opened with
+  ``default_transaction_read_only=on`` so any write through it is rejected by
+  PostgreSQL (SQLSTATE 25006).  Its DSN is ``REPLICA_POSTGRES_DSN`` when set,
+  otherwise the primary DSN — locally both pools point at the same instance.
+  Used via ``get_replica_pool()`` / ``get_replica_connection()``.
 
 Rules (from AGENT.md):
 - Driver: psycopg3 (psycopg[binary,pool]) async interface only.
-- All connections must come from this pool — no module creates its own connection.
-- Pool settings: min_size=2, max_size=10.
+- All connections must come from these pools — no module creates its own connection.
 - DDL must never run with autocommit=True.
 """
 
@@ -21,70 +31,113 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Module-level pool instance; initialised by `init_pool()` at application startup.
-_pool: psycopg_pool.AsyncConnectionPool | None = None
+# Module-level pool instances; initialised by `init_pool()` at application startup.
+primary_pool: psycopg_pool.AsyncConnectionPool | None = None
+replica_pool: psycopg_pool.AsyncConnectionPool | None = None
+
+# libpq options applied to every replica connection: reject all writes.
+_REPLICA_OPTIONS = "-c default_transaction_read_only=on"
+
+
+def _to_conninfo(dsn: str) -> str:
+    """Convert the SQLAlchemy-style DSN scheme to the plain libpq one.
+
+    The POSTGRES_DSN env var uses the postgresql+psycopg:// scheme; psycopg3
+    itself expects plain postgresql://.
+    """
+    return dsn.replace("postgresql+psycopg://", "postgresql://")
 
 
 async def init_pool() -> None:
-    """Create and open the async connection pool.
+    """Create and open the primary and replica async connection pools.
 
     Called once from the FastAPI lifespan startup hook in app/main.py.
-    Subsequent calls are no-ops if the pool is already open.
+    Subsequent calls are no-ops if the pools are already open.
     """
-    global _pool
+    global primary_pool, replica_pool
 
-    if _pool is not None:
-        logger.debug("Connection pool already initialised — skipping.")
+    if primary_pool is not None:
+        logger.debug("Connection pools already initialised — skipping.")
         return
 
-    # psycopg3's AsyncConnectionPool accepts a libpq conninfo string or DSN.
-    # The POSTGRES_DSN env var uses the postgresql+psycopg:// scheme used by
-    # SQLAlchemy-style tools; psycopg3 itself expects plain postgresql://.
-    conninfo = settings.postgres_dsn.replace("postgresql+psycopg://", "postgresql://")
-
-    logger.info("Initialising async connection pool (min=2, max=10).")
-    _pool = psycopg_pool.AsyncConnectionPool(
-        conninfo=conninfo,
+    primary = psycopg_pool.AsyncConnectionPool(
+        conninfo=_to_conninfo(settings.postgres_dsn),
         min_size=2,
         max_size=10,
         open=False,  # we open explicitly below so startup errors surface cleanly
     )
-    await _pool.open()
-    logger.info("Connection pool ready.")
+    replica = psycopg_pool.AsyncConnectionPool(
+        conninfo=_to_conninfo(settings.effective_replica_dsn),
+        min_size=2,
+        max_size=20,
+        kwargs={"options": _REPLICA_OPTIONS},
+        open=False,
+    )
+
+    logger.info("Initialising primary connection pool (min=2, max=10).")
+    await primary.open()
+    try:
+        logger.info("Initialising replica connection pool (min=2, max=20, read-only).")
+        await replica.open()
+    except Exception:
+        # Don't leak the primary pool if the replica pool fails to open.
+        await primary.close()
+        raise
+
+    primary_pool, replica_pool = primary, replica
+    logger.info("Connection pools ready.")
 
 
 async def close_pool() -> None:
-    """Drain and close the pool gracefully.
+    """Drain and close both pools gracefully.
 
     Called from the FastAPI lifespan shutdown hook.
     """
-    global _pool
+    global primary_pool, replica_pool
 
-    if _pool is None:
+    if primary_pool is None and replica_pool is None:
         return
 
-    logger.info("Closing connection pool.")
-    await _pool.close()
-    _pool = None
-    logger.info("Connection pool closed.")
+    logger.info("Closing connection pools.")
+    pools = (replica_pool, primary_pool)
+    primary_pool = None
+    replica_pool = None
+    for pool in pools:
+        if pool is not None:
+            await pool.close()
+    logger.info("Connection pools closed.")
 
 
 def get_pool() -> psycopg_pool.AsyncConnectionPool:
-    """Return the active pool.
+    """Return the active **primary** (write) pool.
 
+    Signature and behaviour are unchanged for existing call sites.
     Raises RuntimeError if called before init_pool() has been awaited.
     """
-    if _pool is None:
+    if primary_pool is None:
         raise RuntimeError(
             "Connection pool is not initialised. "
             "Ensure init_pool() is awaited during application startup."
         )
-    return _pool
+    return primary_pool
+
+
+def get_replica_pool() -> psycopg_pool.AsyncConnectionPool:
+    """Return the active read-only replica pool.
+
+    Raises RuntimeError if called before init_pool() has been awaited.
+    """
+    if replica_pool is None:
+        raise RuntimeError(
+            "Replica connection pool is not initialised. "
+            "Ensure init_pool() is awaited during application startup."
+        )
+    return replica_pool
 
 
 @asynccontextmanager
 async def get_connection() -> AsyncGenerator[AsyncConnection, None]:
-    """Async context manager yielding a single connection from the pool.
+    """Async context manager yielding a single connection from the **primary** pool.
 
     Usage::
 
@@ -95,5 +148,17 @@ async def get_connection() -> AsyncGenerator[AsyncConnection, None]:
     even if an exception is raised.
     """
     pool = get_pool()
+    async with pool.connection() as conn:
+        yield conn
+
+
+@asynccontextmanager
+async def get_replica_connection() -> AsyncGenerator[AsyncConnection, None]:
+    """Async context manager yielding a connection from the read-only replica pool.
+
+    Any write attempted through this connection fails with SQLSTATE 25006
+    (read_only_sql_transaction).
+    """
+    pool = get_replica_pool()
     async with pool.connection() as conn:
         yield conn
