@@ -4,7 +4,6 @@ tests/conftest.py
 Shared pytest fixtures for the full test suite.
 
 Provides:
-  - event_loop      : session-scoped asyncio event loop
   - db_conn         : psycopg3 AsyncConnection to the test DB (auto-rollback per test)
   - drop_table      : helper that drops a named table inside the test transaction
   - mock_embed      : patches app.semantic.embeddings.embed to return [0.1]*768
@@ -21,7 +20,6 @@ Environment:
 
 from __future__ import annotations
 
-import asyncio
 import os
 from unittest.mock import AsyncMock, patch
 
@@ -38,18 +36,6 @@ TEST_DSN = os.getenv(
 # Fixed mock vectors — always 768-dim.
 MOCK_EMBED_VECTOR: list[float] = [0.1] * 768
 MOCK_EMBED_MODEL: str = "gemini"
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# Event loop
-# ═══════════════════════════════════════════════════════════════════════════════
-
-@pytest.fixture(scope="session")
-def event_loop():
-    """Session-scoped asyncio event loop shared across all async tests."""
-    loop = asyncio.new_event_loop()
-    yield loop
-    loop.close()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -199,6 +185,30 @@ _SYSTEM_TABLE_DDLS = [
         embedding         vector(768)        NOT NULL,
         created_at        TIMESTAMPTZ        NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS ingestion_jobs (
+        id              TEXT PRIMARY KEY,
+        source_id       TEXT        NOT NULL,
+        target_table    TEXT        NOT NULL,
+        raw_payload     JSONB       NOT NULL,
+        status          TEXT        NOT NULL,
+        terminal_status TEXT,
+        terminal_reason TEXT,
+        enqueued_at     TIMESTAMPTZ DEFAULT NOW(),
+        started_at      TIMESTAMPTZ,
+        completed_at    TIMESTAMPTZ,
+        worker_id       TEXT,
+        result          JSONB
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_status_enqueued
+        ON ingestion_jobs (status, enqueued_at DESC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_table_status
+        ON ingestion_jobs (target_table, status)
     """,
 ]
 

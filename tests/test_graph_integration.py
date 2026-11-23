@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -38,7 +39,13 @@ _POOL_DSN = TEST_DSN.replace("postgresql+psycopg://", "postgresql://")
 
 # ── Session-level pool & bootstrap ───────────────────────────────────────────
 
-@pytest_asyncio.fixture(scope="session", autouse=True)
+# The pool below is opened on the *session* event loop, so every test in this
+# module must run on that same loop (pytest-asyncio 0.24 `loop_scope`).  This
+# replaces the old session-scoped `event_loop` fixture override in conftest.py.
+_LOOP = "session"
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope=_LOOP, autouse=True)
 async def _init_test_pool():
     """Initialise the app's connection pool against the test DB for the session."""
     import psycopg_pool  # noqa: PLC0415
@@ -52,7 +59,7 @@ async def _init_test_pool():
     await pool.open()
 
     # Inject into the app's connection module
-    db_connection._pool = pool
+    db_connection.primary_pool = pool
 
     # Bootstrap all system tables once
     async with db_connection.get_connection() as conn:
@@ -61,7 +68,7 @@ async def _init_test_pool():
     yield
 
     await pool.close()
-    db_connection._pool = None
+    db_connection.primary_pool = None
 
 
 # ── Per-test cleanup helper ───────────────────────────────────────────────────
@@ -72,10 +79,20 @@ async def _drop(table_name: str) -> None:
         await conn.commit()
 
 
+# Every target_table value this module feeds into the graph.  The cleanup fixture
+# below deletes ONLY rows keyed by these names, so rows written by other test
+# modules (e.g. test_memory_agent.py) are never touched.
+_USED_TABLES: set[str] = set()
+
+
 def _base_state(table: str, payload: dict) -> dict:
+    _USED_TABLES.add(table)
     return {
         "payload": payload,
         "target_table": table,
+        "source_id": "default",
+        "job_id": str(uuid4()),
+        "db_reachable": False,
         "drift_report": None,
         "semantic_context": None,
         "ddl_proposal": None,
@@ -88,6 +105,39 @@ def _base_state(table: str, payload: dict) -> dict:
         "terminal_status": None,
         "terminal_reason": None,
     }
+
+
+@pytest_asyncio.fixture(loop_scope=_LOOP, autouse=True)
+async def _cleanup_committed_rows():
+    """After each test, delete the committed rows that test's graph runs created.
+
+    The integration tests run the real graph, whose nodes commit to the system
+    tables.  Left behind, those rows break test_memory_agent.py (whose
+    `LIMIT 1` reads pick them up) when the suite runs in alphabetical order.
+    Rows are keyed by the target_table values in `_USED_TABLES` — nothing else
+    is deleted and no table is truncated.
+    """
+    yield
+    tables = sorted(_USED_TABLES)
+    if not tables:
+        return
+    async with await psycopg.AsyncConnection.connect(_POOL_DSN, autocommit=True) as conn:
+        await conn.execute(
+            "DELETE FROM vector_drift_memory WHERE metadata->>'table' = ANY(%s)", (tables,)
+        )
+        await conn.execute(
+            "DELETE FROM vector_semantic_graph "
+            "WHERE source_table = ANY(%s) OR related_table = ANY(%s)", (tables, tables)
+        )
+        await conn.execute(
+            "DELETE FROM schema_migration_log WHERE table_name = ANY(%s)", (tables,)
+        )
+        await conn.execute(
+            "DELETE FROM dlq_ingestion_failures WHERE target_table = ANY(%s)", (tables,)
+        )
+        await conn.execute(
+            "DELETE FROM column_presence_log WHERE table_name = ANY(%s)", (tables,)
+        )
 
 
 async def _col_type(table: str, col: str) -> str | None:
@@ -105,7 +155,7 @@ async def _col_type(table: str, col: str) -> str | None:
 # Scenario 1 — Initial Table Bootstrapping
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 class TestScenario1InitialBootstrap:
     """
     Payload: { "order_id": 1001, "amount": 49.99, "customer_id": 42 }
@@ -150,7 +200,7 @@ class TestScenario1InitialBootstrap:
 # Scenario 2 — Scalar Drift with Layer 1 Override
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 class TestScenario2ScalarDriftLayer1:
     """
     shipped_at → TIMESTAMPTZ via Layer 1 _at pattern.
@@ -198,7 +248,7 @@ class TestScenario2ScalarDriftLayer1:
 # Scenario 3 — Nested Object with LLM-Informed DDL
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 class TestScenario3NestedObject:
     """
     shipping_updates → NEW_NESTED → LLM → ADD COLUMN JSONB.
@@ -252,7 +302,7 @@ class TestScenario3NestedObject:
 # Scenario 4 — Type Conflict with PENDING_REVIEW / DLQ
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 class TestScenario4TypeConflict:
     """
     amount column exists as NUMERIC(18,4); incoming value is TEXT → TYPE_CONFLICT.
@@ -300,7 +350,7 @@ class TestScenario4TypeConflict:
 # Scenario 5 — Self-Healing
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 class TestScenario5SelfHealing:
     """
     Simulate INSERT failure → HealingAgent retries → SUCCESS or DLQ.
@@ -346,7 +396,7 @@ class TestScenario5SelfHealing:
 # Scenario 6 — Concurrent Drift, Same Table (FCFS)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 class TestScenario6ConcurrentDrift:
     """
     Two sequential requests on the same table — second sees NO_DRIFT.
@@ -410,7 +460,7 @@ class TestScenario6ConcurrentDrift:
 # Scenario 7 — Cross-Table Semantic Hint
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 class TestScenario7CrossTableSemanticHint:
     """
     customers table bootstrap — memory agent must run successfully.
@@ -443,7 +493,7 @@ class TestScenario7CrossTableSemanticHint:
 # Cross-cutting — memory_written always True
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 class TestMemoryAlwaysRuns:
 
     async def test_memory_written_true_on_every_run(self):
