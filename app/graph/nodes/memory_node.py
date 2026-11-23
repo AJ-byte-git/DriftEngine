@@ -21,7 +21,13 @@ Write paths:
   terminal_status == "PENDING_REVIEW":
     - DRIFT_EVENT  with outcome "PENDING_REVIEW"
 
-  Always (any terminal_status):
+  terminal_status == "DB_UNAVAILABLE":
+    - NO database or pgvector access at all (the primary was unreachable).
+    - Log a warning with job_id + table, return memory_written=False.
+    - Defensive no-op: connectivity_guard_node routes straight to END in the
+      normal flow, so this branch only guards against a mis-wired graph.
+
+  Always (any terminal_status except DB_UNAVAILABLE):
     - Write graph hints to vector_semantic_graph when
       semantic_context.semantic_graph_hints is non-empty AND
       confidence > settings.semantic_graph_confidence_threshold
@@ -31,7 +37,8 @@ Rules (from AGENT.md):
 - Write failures are caught and logged — never raised. Memory writes are
   best-effort and must never block the HTTP response.
 - Embedding failures: degrade gracefully — use zero vector and log.
-- memory_written set to True regardless of write success/failure.
+- memory_written set to True regardless of write success/failure
+  (except DB_UNAVAILABLE, where it is False because nothing was attempted).
 """
 
 from __future__ import annotations
@@ -315,6 +322,16 @@ async def memory_node(state: GraphState) -> GraphState:
     terminal_status = state.get("terminal_status")
     target_table = state.get("target_table", "unknown")
 
+    # ── DB_UNAVAILABLE: must short-circuit BEFORE any connection is acquired ──
+    # The primary was unreachable, so writing to it is unsafe.  Never raises.
+    if terminal_status == "DB_UNAVAILABLE":
+        logger.warning(
+            "connectivity_guard fired — primary unreachable. "
+            "Skipping all pgvector writes. job_id=%s table=%s",
+            state.get("job_id", "unknown"), target_table,
+        )
+        return {**state, "memory_written": False}
+
     logger.info(
         "memory_node: writing outcomes for table=%s terminal_status=%s",
         target_table, terminal_status,
@@ -333,8 +350,11 @@ async def memory_node(state: GraphState) -> GraphState:
                 await _write_pending_review(state, conn)
 
             else:
+                # None (graph reached memory without a terminal outcome, e.g. the
+                # defensive inspector fallback) or any unrecognised value.
+                # DB_UNAVAILABLE never gets here — it returned above.
                 logger.warning(
-                    "memory_node: unknown terminal_status %r — skipping "
+                    "memory_node: no recognised terminal_status (%r) — skipping "
                     "status-specific writes",
                     terminal_status,
                 )

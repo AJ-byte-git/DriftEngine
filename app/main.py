@@ -14,6 +14,7 @@ Responsibilities:
 import logging
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +23,7 @@ from pydantic import BaseModel
 
 from app.db.connection import close_pool, get_connection, init_pool
 from app.db.metadata_tables import bootstrap_metadata_tables
+from app.graph.state import TerminalStatus
 from app.graph.supervisor import compiled
 from app.queue.fcfs import table_lock
 
@@ -104,7 +106,9 @@ class IngestResponse(BaseModel):
 
     status: str
     table: str
-    terminal_status: str | None = None
+    # One of SUCCESS | DLQ | PENDING_REVIEW | DB_UNAVAILABLE (or None if the
+    # graph ended without a terminal outcome).
+    terminal_status: TerminalStatus | None = None
     terminal_reason: str | None = None
 
     # ── Execution trace ───────────────────────────────────────────────────────
@@ -285,6 +289,9 @@ async def ingest(request: IngestRequest) -> IngestResponse:
     initial_state = {
         "payload":           request.payload,
         "target_table":      request.table,
+        "source_id":         "default",      # Phase 2 takes this from X-Source-ID
+        "job_id":            str(uuid4()),
+        "db_reachable":      False,          # set True by connectivity_guard_node (Phase 4)
         "drift_report":      None,
         "semantic_context":  None,
         "ddl_proposal":      None,
