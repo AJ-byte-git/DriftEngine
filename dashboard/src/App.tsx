@@ -64,17 +64,17 @@ export default function App() {
           toastOptions={{
             duration: 4000,
             style: {
-              background: '#1f2937',
+              background: 'var(--c-bg-surface)',
               color: '#f3f4f6',
-              border: '1px solid #374151',
+              border: '1px solid var(--c-border)',
               fontSize: '13px',
               borderRadius: '10px',
             },
             success: {
-              iconTheme: { primary: '#4ade80', secondary: '#1f2937' },
+              iconTheme: { primary: '#4ade80', secondary: 'var(--c-bg-surface)' },
             },
             error: {
-              iconTheme: { primary: '#f87171', secondary: '#1f2937' },
+              iconTheme: { primary: '#f87171', secondary: 'var(--c-bg-surface)' },
               duration: 6000,
             },
           }}
