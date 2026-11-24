@@ -582,7 +582,7 @@ running FastAPI server (different process, different pool instance).
 
 ### Redis (optional)
 
-Attempts connection using `REDIS_URL` from settings (default: `redis://localhost:6379`).
+Attempts connection using `REDIS_URL` from settings (default: `redis://localhost:6380/0`).
 If Redis unavailable: affected rows/commands show `– not configured`. Never errors
 on missing Redis.
 
