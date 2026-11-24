@@ -177,7 +177,7 @@ HANDOFF. Phase 4 keeps `connectivity_guard_node` wiring.
 
 **A9 — Ports and naming.**
 Compose project name is `driftengine` (pinned via top-level `name:` in `docker-compose.yml`).
-Host ports: Postgres **5433**, Redis **6380**, app 8000, Prometheus 9090, Grafana 3000. Container-internal
+Host ports: Postgres **5433**, Redis **6380**, app 8000, Prometheus 9090, Grafana **3001** (container port 3000; host 3000 is used by a foreign process). Container-internal
 addresses are unchanged (`db:5432`, `redis:6379`). Ports 5432 and 6379 on the host belong to unrelated
 containers and must never be targeted.
 
@@ -908,12 +908,13 @@ Services (host port → container port):
   #               Requires: recovery.conf / primary_conninfo on replica
   #               Requires: dedicated replicator role in pg_hba.conf
   #               replica_pool DSN swap in app/db/connection.py is the only app change needed
-  redis           Redis 7                    6380 → 6379   cache + streams + job state
+  redis           Redis 7.4 (redis:7@sha256:71da9275…58059f7, digest-pinned, local image)
+                                             6380 → 6379   cache + streams + job state
   app             FastAPI (enqueues only)    8000 → 8000   HTTP API; no graph workers in this process
   worker          same image as `app`        —             runs worker_manager: WORKER_COUNT asyncio
                                                            workers, one Redis stream each
-  prometheus      Prometheus                 9090 → 9090   metrics scrape
-  grafana         Grafana                    3000 → 3000   dashboards
+  prometheus      prom/prometheus:v3.13.5    9090 → 9090   metrics scrape (LTS line)
+  grafana         grafana/grafana:12.4.15    3001 → 3000   dashboards (patch support until May 2027)
 
 Container-internal addresses (unchanged): db:5432, redis:6379
 
@@ -951,13 +952,13 @@ Volumes:
 > **Test infrastructure (Amendment A7):** Redis-dependent tests use the real `driftengine` Redis container (host port 6380) on a dedicated DB index (15), flushed per test. Postgres tests use the `etl_test` database on host port 5433. Never point tests at host ports 5432 / 6379.
 
 ### Phase 1 — Infrastructure Setup (Week 1)
-- [ ] Add `redis`, `prometheus`, `grafana` to Docker Compose (project `driftengine`; host ports 6380 / 9090 / 3000)
-- [ ] Commented-out `db_replica` service block (documentation only)
-- [ ] Extend `app/db/connection.py` with `primary_pool` and `replica_pool`
-- [ ] Add `ingestion_jobs` table + indexes to `metadata_tables.py`
-- [ ] Basic Redis connectivity via `redis.asyncio` (`REDIS_URL`, `get_redis()` helper in `app/cache/__init__.py`)
-- [ ] Update `app/graph/state.py` — add `source_id`, `job_id`, `db_reachable` fields; promote `terminal_status` to `TerminalStatus` Literal
-- [ ] Update `app/graph/nodes/memory_node.py` — add `DB_UNAVAILABLE` branch (defensive no-op)
+- [x] Add `redis`, `prometheus`, `grafana` to Docker Compose (project `driftengine`; host ports 6380 / 9090 / 3001)
+- [x] Commented-out `db_replica` service block (documentation only)
+- [x] Extend `app/db/connection.py` with `primary_pool` and `replica_pool`
+- [x] Add `ingestion_jobs` table + indexes to `metadata_tables.py`
+- [x] Basic Redis connectivity via `redis.asyncio` (`REDIS_URL`, `get_redis()` helper in `app/cache/__init__.py`)
+- [x] Update `app/graph/state.py` — add `source_id`, `job_id`, `db_reachable` fields; promote `terminal_status` to `TerminalStatus` Literal
+- [x] Update `app/graph/nodes/memory_node.py` — add `DB_UNAVAILABLE` branch (defensive no-op)
 
 ### Phase 2 — Ingestion & Gateway Layer (Week 1–2)
 - [ ] `app/ingestion/source_router.py`

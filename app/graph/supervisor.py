@@ -104,13 +104,21 @@ def route_after_execution(state: GraphState) -> str:
 def route_after_healing(state: GraphState) -> str:
     """Route after HealingAgent.
 
-    - terminal_status == SUCCESS   → memory
-    - heal_attempts >= max_retries → memory (DLQ path, set by healing_node)
-    - Otherwise                    → healing (retry)
+    Every TerminalStatus value is handled explicitly:
+
+    - SUCCESS / DLQ / PENDING_REVIEW → memory (run is finished)
+    - DB_UNAVAILABLE                 → memory (defensive: the guard normally
+                                        routes to END before healing is ever
+                                        reached; memory_node no-ops on it)
+    - terminal_status is None:
+        heal_attempts >= max_retries → memory (DLQ path, set by healing_node)
+        otherwise                    → healing (retry)
     """
     from app.config import settings  # noqa: PLC0415
 
-    if state.get("terminal_status") == "SUCCESS":
+    terminal_status = state.get("terminal_status")
+
+    if terminal_status in ("SUCCESS", "DLQ", "PENDING_REVIEW", "DB_UNAVAILABLE"):
         return "memory"
 
     if state.get("heal_attempts", 0) >= settings.self_heal_max_retries:

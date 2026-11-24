@@ -1,0 +1,34 @@
+# Keep secrets, local tooling and bulky artefacts out of the build context.
+# The app gets its environment at runtime from compose `env_file`, not from the image.
+
+# Secrets / env (keep the example)
+.env
+.env.*
+!.env.example
+
+# Local environments and caches
+.venv/
+venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# VCS and per-developer workspace
+.git/
+.claude/
+.kiro/
+.vscode/
+.idea/
+
+# Frontend (built/served separately)
+dashboard/node_modules/
+dashboard/dist/
+dashboard/.cache/
+
+# Docs imagery, runtime artefacts
+docs/pics/
+reports/
+logs/
+*.log

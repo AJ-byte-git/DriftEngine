@@ -1,5 +1,9 @@
 name: driftengine
 
+# Host ports (container ports in brackets):
+#   db 5433 [5432] · redis 6380 [6379] · app 8000 · prometheus 9090 · grafana 3001 [3000]
+# 5432 / 6379 / 3000 on the host belong to unrelated projects — never target them.
+
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -12,12 +16,61 @@ services:
       - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-etl_user} -d ${POSTGRES_DB:-etl_db}"]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 10s
+
+  # ── Read replica — COMMENTED OUT, documentation only ─────────────────────────
+  # Locally `replica_pool` (app/db/connection.py) points at the primary above with
+  # default_transaction_read_only=on. In production it would point at a genuine
+  # async streaming replica, configured roughly like this:
+  #
+  #   db_replica:
+  #     image: pgvector/pgvector:pg16
+  #     ports:
+  #       - "5434:5432"            # 5433 is the primary
+  #     volumes:
+  #       - pgdata_replica:/var/lib/postgresql/data
+  #     networks:
+  #       - backend
+  #     # Standby bootstrap: pg_basebackup -h db -U replicator -D <data dir> -R -X stream
+  #     # (-R writes standby.signal and primary_conninfo into postgresql.auto.conf).
+  #     # primary_conninfo = 'host=db port=5432 user=replicator password=<secret> application_name=db_replica'
+  #     depends_on:
+  #       db:
+  #         condition: service_healthy
+  #
+  # Required on the PRIMARY (`db`):
+  #   command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=3"]
+  #   CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD '<secret>';
+  #   pg_hba.conf:  host  replication  replicator  <backend network CIDR>  scram-sha-256
+  #
+  # The ONLY application change needed is the replica DSN:
+  #   REPLICA_POSTGRES_DSN=postgresql+psycopg://etl_user:<pw>@db_replica:5432/etl_db
+  # (two pools, CQRS routing and X-Data-Source headers are identical either way).
+
+  redis:
+    # Redis 7.4.x — digest-pinned to the image already present locally (no download).
+    image: redis:7@sha256:71da9275c5f3fcb97d0fa0c8c5b36cc995327265420f17a04bfd544f458059f7
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
 
   app:
     build:
@@ -30,11 +83,17 @@ services:
       - .env
     environment:
       POSTGRES_DSN: postgresql+psycopg://${POSTGRES_USER:-etl_user}:${POSTGRES_PASSWORD:-etl_pass}@db:5432/${POSTGRES_DB:-etl_db}
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     volumes:
       - ./app:/app/app
+    networks:
+      - backend
+      - observability
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 10s
@@ -42,6 +101,51 @@ services:
       retries: 5
       start_period: 15s
 
+  prometheus:
+    image: prom/prometheus:v3.13.5
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    networks:
+      - observability
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  grafana:
+    image: grafana/grafana:12.4.15
+    restart: unless-stopped
+    ports:
+      - "3001:3000"   # host 3000 is used by a foreign process
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+    networks:
+      - observability
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+networks:
+  backend:      # db, redis, app
+  observability: # app, prometheus, grafana
+
 volumes:
   pgdata:
     driver: local
+  redis_data:
+  prometheus_data:
+  grafana_data:

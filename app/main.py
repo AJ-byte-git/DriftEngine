@@ -14,14 +14,17 @@ Responsibilities:
 import logging
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.cache import close_redis, ping_redis
 from app.db.connection import close_pool, get_connection, init_pool
 from app.db.metadata_tables import bootstrap_metadata_tables
+from app.graph.state import TerminalStatus
 from app.graph.supervisor import compiled
 from app.queue.fcfs import table_lock
 
@@ -42,9 +45,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     Startup:
       1. Initialise the psycopg3 async connection pool.
       2. Bootstrap all system metadata tables (idempotent).
+      3. Ping Redis.  Redis is NOT on the critical write path (CAP table in
+         docs/extended-features/plan.md), so an unreachable Redis only logs a
+         warning — the app still starts.
 
     Shutdown:
-      1. Drain and close the connection pool.
+      1. Close the Redis client.
+      2. Drain and close the connection pools.
     """
     logger.info("Application startup: initialising connection pool.")
     await init_pool()
@@ -53,10 +60,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     async with get_connection() as conn:
         await bootstrap_metadata_tables(conn)
 
+    if await ping_redis():
+        logger.info("Application startup: Redis reachable.")
+    else:
+        logger.warning(
+            "Application startup: Redis unreachable — continuing without it "
+            "(cache, rate limiting and job queue unavailable)."
+        )
+
     logger.info("Application ready.")
     yield
 
-    logger.info("Application shutdown: closing connection pool.")
+    logger.info("Application shutdown: closing Redis client and connection pools.")
+    await close_redis()
     await close_pool()
     logger.info("Shutdown complete.")
 
@@ -104,7 +120,9 @@ class IngestResponse(BaseModel):
 
     status: str
     table: str
-    terminal_status: str | None = None
+    # One of SUCCESS | DLQ | PENDING_REVIEW | DB_UNAVAILABLE (or None if the
+    # graph ended without a terminal outcome).
+    terminal_status: TerminalStatus | None = None
     terminal_reason: str | None = None
 
     # ── Execution trace ───────────────────────────────────────────────────────
@@ -285,6 +303,9 @@ async def ingest(request: IngestRequest) -> IngestResponse:
     initial_state = {
         "payload":           request.payload,
         "target_table":      request.table,
+        "source_id":         "default",      # Phase 2 takes this from X-Source-ID
+        "job_id":            str(uuid4()),
+        "db_reachable":      False,          # set True by connectivity_guard_node (Phase 4)
         "drift_report":      None,
         "semantic_context":  None,
         "ddl_proposal":      None,

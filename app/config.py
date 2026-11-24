@@ -24,8 +24,19 @@ class Settings(BaseSettings):
 
     # ── PostgreSQL ────────────────────────────────────────────────────────────
     # Full async DSN for psycopg3.  Example:
-    #   postgresql+psycopg://user:pass@localhost:5432/etl_db
+    #   postgresql+psycopg://user:pass@localhost:5433/etl_db
     postgres_dsn: str
+
+    # Optional DSN for the read-only `replica_pool` (CQRS read side).  Empty /
+    # unset means "use the primary" — locally both pools point at the same
+    # instance; in production this would be a streaming replica's DSN.
+    replica_postgres_dsn: str | None = None
+
+    # ── Redis ─────────────────────────────────────────────────────────────────
+    # Host port 6380 = the driftengine Redis container (never 6379 — that
+    # belongs to an unrelated project).  Inside compose this is overridden to
+    # redis://redis:6379/0.
+    redis_url: str = "redis://localhost:6380/0"
 
     # ── LLM API Keys ─────────────────────────────────────────────────────────
     groq_api_key: str
@@ -51,6 +62,11 @@ class Settings(BaseSettings):
 
     # ── Semantic Graph ────────────────────────────────────────────────────────
     semantic_graph_confidence_threshold: float = 0.7
+
+    @property
+    def effective_replica_dsn(self) -> str:
+        """DSN for the read pool: REPLICA_POSTGRES_DSN if set, else the primary."""
+        return self.replica_postgres_dsn or self.postgres_dsn
 
 
 @lru_cache(maxsize=1)

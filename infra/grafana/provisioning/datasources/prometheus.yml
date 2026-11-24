@@ -1,0 +1,12 @@
+# Provisions the Prometheus datasource at Grafana startup.
+# Dashboards are added in extended-architecture Phase 7 (session B7).
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false

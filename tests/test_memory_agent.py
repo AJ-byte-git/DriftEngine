@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -130,6 +131,9 @@ def _base_state(**overrides) -> dict:
     state = {
         "payload": {"order_id": 1001, "amount": 49.99},
         "target_table": MOCK_TABLE,
+        "source_id": "default",
+        "job_id": str(uuid4()),
+        "db_reachable": False,
         "drift_report": None,
         "semantic_context": None,
         "ddl_proposal": None,
