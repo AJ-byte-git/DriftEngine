@@ -3,8 +3,24 @@ app/graph/supervisor.py
 ────────────────────────
 LangGraph StateGraph definition for the Autonomous Schema Drift & ETL Migration Engine.
 
-Registers all 7 agent nodes and wires conditional edges exactly as specified in
-AGENT.md ## LangGraph Graph Architecture.
+Registers all 8 nodes and wires conditional edges as specified in
+docs/architecture/agent-guide.md ## LangGraph Graph Architecture, extended by
+docs/extended-features/plan.md (Phase 4, Amendment A6):
+
+    START → connectivity_guard ─┬─ DB_UNAVAILABLE ──────────────────────→ END
+                                └─ otherwise → inspector
+    inspector  → semantic | ddl | execution | memory (defensive)
+    semantic   → ddl
+    ddl        → validation
+    validation → execution | memory
+    execution  → memory | healing
+    healing    → memory | healing
+    memory     → END
+
+`connectivity_guard` is the entry node: it runs `SELECT 1` on the primary
+before any other node touches the database.  When the primary is unreachable
+the graph ends immediately with terminal_status DB_UNAVAILABLE — memory and
+every other node are skipped, so nothing is written.
 
 The supervisor is implemented as conditional edge functions — not as a separate
 agent node.  No LLM or DB calls are made here.
@@ -16,6 +32,7 @@ import logging
 
 from langgraph.graph import END, StateGraph
 
+from app.graph.nodes.connectivity_guard_node import connectivity_guard_node
 from app.graph.nodes.ddl_node import ddl_node
 from app.graph.nodes.execution_node import execution_node
 from app.graph.nodes.healing_node import healing_node
@@ -32,6 +49,33 @@ logger = logging.getLogger(__name__)
 # Each function receives the current GraphState and returns the name of the
 # next node to execute.  These names must exactly match the node names
 # registered via add_node() below.
+
+def route_after_guard(state: GraphState) -> str:
+    """Route after the connectivity guard (graph entry node).
+
+    Every TerminalStatus value is handled explicitly:
+
+    - DB_UNAVAILABLE                 → END (primary unreachable; memory and every
+                                        other node skipped — Amendment A6)
+    - SUCCESS / DLQ / PENDING_REVIEW → inspector (the guard never sets these;
+                                        a pre-set value is not a reason to skip
+                                        the pipeline)
+    - None (normal)                  → inspector
+    """
+    terminal_status = state.get("terminal_status")
+
+    if terminal_status == "DB_UNAVAILABLE":
+        return "end"
+
+    if terminal_status in ("SUCCESS", "DLQ", "PENDING_REVIEW"):
+        logger.warning(
+            "route_after_guard: unexpected terminal_status=%s at graph entry — "
+            "continuing to inspector", terminal_status,
+        )
+        return "inspector"
+
+    return "inspector"
+
 
 def route_after_inspector(state: GraphState) -> str:
     """Route after InspectorAgent based on drift types present.
@@ -132,12 +176,14 @@ def route_after_healing(state: GraphState) -> str:
 def build_graph() -> StateGraph:
     """Construct and return the compiled LangGraph StateGraph.
 
-    Node registration order matches AGENT.md:
-      inspector → semantic → ddl → validation → execution → healing → memory
+    Node registration order (agent-guide.md, plus the Phase 4 entry guard):
+      connectivity_guard → inspector → semantic → ddl → validation →
+      execution → healing → memory
     """
     graph = StateGraph(GraphState)
 
     # ── Node registration ─────────────────────────────────────────────────────
+    graph.add_node("connectivity_guard", connectivity_guard_node)
     graph.add_node("inspector", inspector_node)
     graph.add_node("semantic",  semantic_node)
     graph.add_node("ddl",       ddl_node)
@@ -147,9 +193,19 @@ def build_graph() -> StateGraph:
     graph.add_node("memory",    memory_node)
 
     # ── Entry point ───────────────────────────────────────────────────────────
-    graph.set_entry_point("inspector")
+    graph.set_entry_point("connectivity_guard")
 
     # ── Conditional edges ─────────────────────────────────────────────────────
+    # DB_UNAVAILABLE ends the graph directly (no memory_node — Amendment A6).
+    graph.add_conditional_edges(
+        "connectivity_guard",
+        route_after_guard,
+        {
+            "inspector": "inspector",
+            "end":       END,
+        },
+    )
+
     graph.add_conditional_edges(
         "inspector",
         route_after_inspector,
