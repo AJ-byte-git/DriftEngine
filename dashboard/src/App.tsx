@@ -8,6 +8,29 @@ import Overview from './pages/Overview'
 import PayloadTester from './pages/PayloadTester'
 import ReviewQueue from './pages/ReviewQueue'
 
+// Phase 1 stubs — replaced by the real pages in Phase 2 (Pipeline) and Phase 6 (Job Queue)
+function PipelinePlaceholder(): JSX.Element {
+  return (
+    <div className="p-8">
+      <h1 className="text-2xl font-bold text-white">Pipeline</h1>
+      <p className="mt-2 text-sm text-gray-400">
+        The live architecture canvas is coming soon.
+      </p>
+    </div>
+  )
+}
+
+function JobQueuePlaceholder(): JSX.Element {
+  return (
+    <div className="p-8">
+      <h1 className="text-2xl font-bold text-white">Job Queue</h1>
+      <p className="mt-2 text-sm text-gray-400">
+        The async job list is coming soon.
+      </p>
+    </div>
+  )
+}
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -31,6 +54,8 @@ export default function App() {
               <Route path="/tester" element={<PayloadTester />} />
               <Route path="/analysis" element={<Analysis />} />
               <Route path="/review" element={<ReviewQueue />} />
+              <Route path="/pipeline" element={<PipelinePlaceholder />} />
+              <Route path="/jobs" element={<JobQueuePlaceholder />} />
             </Routes>
           </main>
         </div>

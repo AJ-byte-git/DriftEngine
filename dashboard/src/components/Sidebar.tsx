@@ -4,7 +4,9 @@ import {
   Database,
   FlaskConical,
   LayoutDashboard,
+  List,
   Sparkles,
+  Workflow,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
@@ -20,10 +22,12 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/',         label: 'Overview',           Icon: LayoutDashboard },
+  { to: '/pipeline', label: 'Pipeline',           Icon: Workflow },
   { to: '/explorer', label: 'Explorer & History', Icon: Database },
   { to: '/tester',   label: 'Payload Tester',     Icon: FlaskConical },
   { to: '/analysis', label: 'Analysis',           Icon: Sparkles },
   { to: '/review',   label: 'Review Queue',       Icon: ClipboardList, badgeKey: 'review' },
+  { to: '/jobs',     label: 'Job Queue',          Icon: List,          badgeKey: 'jobs' },
 ]
 
 export default function Sidebar() {
@@ -56,15 +60,19 @@ export default function Sidebar() {
       <div className="px-5 py-5 border-b border-gray-800">
         <div className="flex items-center gap-2">
           <ActivitySquare size={18} className="text-indigo-400" />
-          <p className="text-sm font-bold text-white tracking-tight">ETL Engine</p>
+          <p className="text-sm font-bold text-white tracking-tight">DriftEngine</p>
         </div>
-        <p className="mt-0.5 text-xs text-gray-400 pl-6">Schema Drift Dashboard</p>
+        <p className="mt-0.5 text-xs text-gray-400 pl-6">Autonomous ETL Engine</p>
       </div>
 
       {/* Navigation */}
       <nav className="flex-1 px-3 py-4 space-y-1">
         {NAV_ITEMS.map(({ to, label, Icon, badgeKey }) => {
-          const badge = badgeKey === 'review' && reviewCount > 0 ? reviewCount : null
+          // 'jobs' is a static 0 until Phase 6 wires the RUNNING-job count
+          const badge =
+            badgeKey === 'review' && reviewCount > 0 ? reviewCount
+            : badgeKey === 'jobs' ? 0
+            : null
 
           return (
             <NavLink
