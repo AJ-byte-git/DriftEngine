@@ -18,6 +18,12 @@ Rules (from AGENT.md):
 - Driver: psycopg3 (psycopg[binary,pool]) async interface only.
 - All connections must come from these pools — no module creates its own connection.
 - DDL must never run with autocommit=True.
+
+Resilience (plan.md § Layer 7): *acquiring* a connection in ``get_connection()``
+/ ``get_replica_connection()`` is retried with exponential backoff + full
+jitter on ``PoolTimeout`` / ``TooManyRequests`` (``app.resilience.retry``).
+Only the acquisition is retried — the statements run on the yielded connection
+(DDL, INSERT, DLQ and memory writes) are never retried.
 """
 
 import logging
@@ -28,6 +34,7 @@ import psycopg_pool
 from psycopg import AsyncConnection
 
 from app.config import settings
+from app.resilience.retry import retry
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +142,36 @@ def get_replica_pool() -> psycopg_pool.AsyncConnectionPool:
     return replica_pool
 
 
+@retry(
+    retry_on=(psycopg_pool.PoolTimeout, psycopg_pool.TooManyRequests),
+    name="db.acquire_connection",
+)
+async def _acquire(pool: psycopg_pool.AsyncConnectionPool) -> AsyncConnection:
+    """Get a connection from *pool*; transient pool errors are retried.
+
+    ``PoolClosed`` and everything else propagate immediately.
+    """
+    return await pool.getconn()
+
+
+@asynccontextmanager
+async def _pooled_connection(
+    pool: psycopg_pool.AsyncConnectionPool,
+) -> AsyncGenerator[AsyncConnection, None]:
+    """Same contract as ``pool.connection()``, with a retried acquisition.
+
+    The connection's own context (commit on success, rollback on error) is
+    applied exactly as ``AsyncConnectionPool.connection()`` does, and the
+    connection always goes back to the pool.
+    """
+    conn = await _acquire(pool)
+    try:
+        async with conn:
+            yield conn
+    finally:
+        await pool.putconn(conn)
+
+
 @asynccontextmanager
 async def get_connection() -> AsyncGenerator[AsyncConnection, None]:
     """Async context manager yielding a single connection from the **primary** pool.
@@ -145,10 +182,11 @@ async def get_connection() -> AsyncGenerator[AsyncConnection, None]:
             await conn.execute("SELECT 1")
 
     The connection is returned to the pool automatically on exit,
-    even if an exception is raised.
+    even if an exception is raised.  Acquisition (only) is retried on
+    transient pool errors.
     """
     pool = get_pool()
-    async with pool.connection() as conn:
+    async with _pooled_connection(pool) as conn:
         yield conn
 
 
@@ -157,8 +195,9 @@ async def get_replica_connection() -> AsyncGenerator[AsyncConnection, None]:
     """Async context manager yielding a connection from the read-only replica pool.
 
     Any write attempted through this connection fails with SQLSTATE 25006
-    (read_only_sql_transaction).
+    (read_only_sql_transaction).  Acquisition (only) is retried on transient
+    pool errors.
     """
     pool = get_replica_pool()
-    async with pool.connection() as conn:
+    async with _pooled_connection(pool) as conn:
         yield conn

@@ -63,6 +63,22 @@ class Settings(BaseSettings):
     # ── Semantic Graph ────────────────────────────────────────────────────────
     semantic_graph_confidence_threshold: float = 0.7
 
+    # ── Resilience (Phase 4) ──────────────────────────────────────────────────
+    # Circuit breaker (app/resilience/circuit_breaker.py), per provider:
+    # this many consecutive failures within the window → OPEN; OPEN fails fast
+    # for the cooldown, then lets one HALF_OPEN probe through.
+    circuit_failure_threshold: int = 5
+    circuit_window_s: int = 60
+    circuit_cooldown_s: int = 30
+    # Connectivity guard (app/resilience/connectivity_guard.py): total time
+    # limit for acquiring a primary connection + SELECT 1.
+    guard_timeout_s: float = 2.0
+    # Retry decorator (app/resilience/retry.py): exponential backoff with full
+    # jitter; max_attempts counts the first call.
+    retry_base_delay_s: float = 0.2
+    retry_max_delay_s: float = 2.0
+    retry_max_attempts: int = 3
+
     @property
     def effective_replica_dsn(self) -> str:
         """DSN for the read pool: REPLICA_POSTGRES_DSN if set, else the primary."""
