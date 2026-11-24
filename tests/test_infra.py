@@ -18,7 +18,6 @@ Environment:
 from __future__ import annotations
 
 import logging
-import os
 import socket
 from types import SimpleNamespace
 from typing import get_args, get_type_hints
@@ -35,9 +34,7 @@ from app.db.metadata_tables import bootstrap_metadata_tables
 from app.graph.nodes.memory_node import memory_node
 from app.graph.state import GraphState, TerminalStatus
 
-from tests.conftest import TEST_DSN
-
-TEST_REDIS_URL = os.getenv("TEST_REDIS_URL", "redis://localhost:6380/15")
+from tests.conftest import TEST_DSN, TEST_REDIS_URL
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -269,13 +266,15 @@ class TestMemoryDbUnavailable:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @pytest_asyncio.fixture
-async def redis15(monkeypatch):
-    """Real Redis client on DB 15, flushed before and after every test."""
+async def redis15():
+    """Real Redis client on DB 15, flushed before and after every test.
+
+    The autouse ``_isolate_redis`` fixture (tests/conftest.py) has already pointed
+    ``settings.redis_url`` at TEST_REDIS_URL and dropped any previous client; this
+    fixture adds the in-loop flush and closes the client on the test's own loop.
+    """
     assert TEST_REDIS_URL.rstrip("/").endswith("/15"), "Redis tests must use DB 15"
     assert ":6379" not in TEST_REDIS_URL, "6379 is a foreign Redis — never use it"
-
-    monkeypatch.setattr(cache, "settings", SimpleNamespace(redis_url=TEST_REDIS_URL))
-    monkeypatch.setattr(cache, "_client", None)
 
     client = cache.get_redis()
     assert client.connection_pool.connection_kwargs["db"] == 15
