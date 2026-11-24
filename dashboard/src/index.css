@@ -2,10 +2,57 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ── Design tokens ──────────────────────────────────────────────────────────
+ * Source of truth: docs/extended-features/dashboard-redesign-agent.md §2.
+ * Consumed via the gray-class overrides below, the `canvas` / `edge` Tailwind
+ * colours (tailwind.config.ts) and, for SVG children only, var(--c-*) directly.
+ */
+:root {
+  /* ── Backgrounds ─────────────────────────────── */
+  --c-bg-base:              #09090f;   /* page / canvas */
+  --c-bg-surface:           #131825;   /* cards, sidebar, panels */
+  --c-bg-elevated:          #1c2233;   /* inputs, code blocks */
+  --c-bg-node-idle:         #161b2e;   /* canvas node (idle) */
+  --c-bg-node-active:       #1a2840;   /* canvas node (executing) */
+  --c-bg-node-visited:      #111520;   /* canvas node (done) */
+  --c-bg-node-error:        #200f0f;   /* canvas node (error/DLQ) */
+  --c-bg-packet-inspector:  #1a2235;   /* edge inline popup */
+
+  /* ── Borders ─────────────────────────────────── */
+  --c-border:               #252d40;   /* cards, panels */
+  --c-border-node:          #232b3f;   /* node idle border */
+  --c-border-node-selected: #00d4e8;   /* VERIFIED S2 — cyan, hard rect */
+  --c-border-node-active:   #3b82f6;   /* node executing */
+  --c-border-node-error:    #ef4444;   /* node error */
+
+  /* ── Text ────────────────────────────────────── */
+  --c-text-primary:         #e2e8f0;
+  --c-text-secondary:       #8892a4;   /* VERIFIED S1 — node sublabels */
+  --c-text-disabled:        #475569;
+
+  /* ── Accent ──────────────────────────────────── */
+  --c-accent:               #4f46e5;   /* indigo-600 — nav, buttons */
+  --c-accent-hover:         #6366f1;   /* indigo-500 */
+  --c-selection:            #00d4e8;   /* VERIFIED S2 */
+
+  /* ── Semantic status ─────────────────────────── */
+  --c-success:              #22c55e;
+  --c-warning:              #f59e0b;
+  --c-error:                #ef4444;
+
+  /* ── Semantic edge colors (VERIFIED S1/S4) ───── */
+  --c-edge-payload:         #00d4e8;   /* main ingestion path — teal */
+  --c-edge-queue:           #fb923c;   /* stream → worker — amber */
+  --c-edge-ddl:             #a78bfa;   /* DDL / schema mutations — violet */
+  --c-edge-semantic:        #c084fc;   /* semantic / LLM path — purple */
+  --c-edge-storage:         #34d399;   /* memory / storage writes — emerald */
+  --c-edge-error:           #f43f5e;   /* DLQ / error paths — rose */
+  --c-edge-observability:   #64748b;   /* OTel / Prometheus — slate */
+}
+
 @layer base {
   body {
-    /* Slightly lighter than pure gray-950 — easier on eyes, better contrast */
-    background-color: #0f1117;
+    background-color: var(--c-bg-base);
     color: #e2e8f0;  /* slate-200 — warmer and more legible than gray-100 */
     -webkit-font-smoothing: antialiased;
     font-size: 0.9375rem; /* 15px base — one notch up from Tailwind default 14px */
@@ -13,8 +60,8 @@
 
   /* ── Scrollbar ── */
   ::-webkit-scrollbar      { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: #1a1f2e; }
-  ::-webkit-scrollbar-thumb { background: #374151; border-radius: 9999px; }
+  ::-webkit-scrollbar-track { background: var(--c-bg-surface); }
+  ::-webkit-scrollbar-thumb { background: var(--c-border); border-radius: 9999px; }
   ::-webkit-scrollbar-thumb:hover { background: #4b5563; }
 }
 
@@ -48,16 +95,17 @@
   /* Slightly dimmed body — was text-gray-400 */
   .text-gray-400 { color: #94a3b8 !important; }   /* slate-400 */
 
-  /* Card and sidebar background — slightly lifted */
-  .bg-gray-900  { background-color: #1a1f2e !important; }
-  .bg-gray-950  { background-color: #0f1117 !important; }
+  /* Card and sidebar background → surface token */
+  .bg-gray-900  { background-color: var(--c-bg-surface) !important; }
+  /* Page / code-block background → base token */
+  .bg-gray-950  { background-color: var(--c-bg-base) !important; }
 
   /* Border — slightly more visible */
-  .border-gray-800 { border-color: #2d3448 !important; }
+  .border-gray-800 { border-color: var(--c-border) !important; }
   .border-gray-700 { border-color: #374151 !important; }
 
-  /* Input background */
-  .bg-gray-800 { background-color: #252b3b !important; }
+  /* Input background → elevated token */
+  .bg-gray-800 { background-color: var(--c-bg-elevated) !important; }
 }
 
 /* ── Markdown body (Analysis page) ──────────────────────────────────────── */
