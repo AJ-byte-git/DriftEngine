@@ -20,6 +20,22 @@ export default {
           card:    '#1a1f2e',   // card bg  (was gray-900 = #111827)
           raised:  '#222840',   // hover/active surface
         },
+        // Design tokens — values live in src/index.css (:root --c-*)
+        canvas: {
+          base:     'var(--c-bg-base)',
+          surface:  'var(--c-bg-surface)',
+          elevated: 'var(--c-bg-elevated)',
+          node:     'var(--c-bg-node-idle)',
+        },
+        edge: {
+          payload:       'var(--c-edge-payload)',
+          queue:         'var(--c-edge-queue)',
+          ddl:           'var(--c-edge-ddl)',
+          semantic:      'var(--c-edge-semantic)',
+          storage:       'var(--c-edge-storage)',
+          error:         'var(--c-edge-error)',
+          observability: 'var(--c-edge-observability)',
+        },
       },
     },
   },

@@ -58,7 +58,7 @@ export default function MigrationTimeline({ history }: MigrationTimelineProps) {
             {/* ── Connector column ── */}
             <div className="flex flex-col items-center flex-shrink-0 w-6">
               {/* Dot */}
-              <div className={`mt-5 h-3 w-3 rounded-full flex-shrink-0 ring-2 ring-gray-950 ${dot}`} />
+              <div className={`mt-5 h-3 w-3 rounded-full flex-shrink-0 ring-2 ring-canvas-base ${dot}`} />
               {/* Vertical line — hidden on last item */}
               {!isLast && (
                 <div className="flex-1 w-px bg-gray-700 mt-1 mb-0" />
