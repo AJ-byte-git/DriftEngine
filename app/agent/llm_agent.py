@@ -18,6 +18,19 @@ Rules (from AGENT.md ## LLM Integration Rules):
 - If schema + payload + RAG context exceeds input limit →
     truncate payload to keys only, truncate RAG to top-3.
 
+Circuit breakers (plan.md § Layer 7, app/resilience/circuit_breaker.py):
+- Groq calls run inside the ``groq`` breaker, Gemini calls inside
+  ``gemini_llm``.  ``_call_groq`` keeps its own 2-attempt loop; one logical
+  Groq call (both attempts) counts as at most one breaker failure.
+- Groq circuit OPEN → straight to the Gemini fallback (no Groq call).
+- No output from either provider AND at least one was skipped because its
+  circuit was OPEN → ``LLMCircuitOpenError`` (a subclass of
+  ``LLMUnavailableError``); ddl_node DLQs with ``terminal_reason`` starting
+  ``LLM_CIRCUIT_OPEN``.  Both providers attempted and failed → plain
+  ``LLMUnavailableError`` (unchanged).
+- Applies to all three call types, self-heal included.
+- No retry decorator on LLM generation — the breaker covers it.
+
 Call types:
   - Nested DDL    : PROMPT_NESTED_DDL   (NEW_NESTED drift)
   - Conflict DDL  : PROMPT_TYPE_CONFLICT (TYPE_CONFLICT drift)
@@ -34,6 +47,7 @@ import time
 from app.agent.prompts import PROMPT_NESTED_DDL, PROMPT_SELF_HEAL, PROMPT_TYPE_CONFLICT
 from app.config import settings
 from app.inspector.drift import DriftItem, DriftType
+from app.resilience.circuit_breaker import CircuitOpenError, breaker
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +61,18 @@ class LLMUnavailableError(Exception):
         self.message = message
         self.pg_error_message = pg_error_message
         self.pg_traceback = pg_traceback
+
+
+class LLMCircuitOpenError(LLMUnavailableError):
+    """Raised when no provider produced output and at least one provider was
+    skipped because its circuit breaker is OPEN.
+
+    ``open_providers`` lists the breakers that were OPEN (e.g. ["groq", "gemini_llm"]).
+    """
+    def __init__(self, message: str, open_providers: list[str] | None = None,
+                 pg_error_message: str | None = None, pg_traceback: str | None = None):
+        super().__init__(message, pg_error_message, pg_traceback)
+        self.open_providers = list(open_providers or [])
 
 
 class LLMEmptyResponseError(Exception):
@@ -177,35 +203,58 @@ async def _call_gemini(prompt: str) -> str:
 # ── Core invocation ───────────────────────────────────────────────────────────
 
 async def _invoke_llm(prompt: str) -> str:
-    """Invoke LLM with Groq → Gemini fallover. Returns cleaned SQL string."""
+    """Invoke LLM with Groq → Gemini fallover. Returns cleaned SQL string.
+
+    Each provider call runs inside its circuit breaker.  An empty response is
+    a provider *success* for the breaker (it answered) and still raises
+    LLMEmptyResponseError, as before.
+    """
+    open_providers: list[str] = []
+
     # ── Groq ──────────────────────────────────────────────────────────────────
     try:
-        raw = await _call_groq(prompt)
+        async with breaker("groq"):
+            raw = await _call_groq(prompt)
+    except CircuitOpenError:
+        open_providers.append("groq")
+        logger.warning("_invoke_llm: groq circuit OPEN — going straight to Gemini fallback")
+    except Exception as groq_exc:
+        logger.warning("_invoke_llm: Groq failed (%s) — trying Gemini", groq_exc)
+    else:
         cleaned = _strip_fences(raw)
         if not cleaned:
             raise LLMEmptyResponseError("Groq returned empty output after stripping fences")
         logger.debug("_invoke_llm: Groq success")
         return cleaned
-    except LLMEmptyResponseError:
-        raise
-    except Exception as groq_exc:
-        logger.warning("_invoke_llm: Groq failed (%s) — trying Gemini", groq_exc)
 
     # ── Gemini fallback ───────────────────────────────────────────────────────
     try:
-        raw = await _call_gemini(prompt)
-        cleaned = _strip_fences(raw)
-        if not cleaned:
-            raise LLMEmptyResponseError("Gemini returned empty output after stripping fences")
-        logger.debug("_invoke_llm: Gemini fallback success")
-        return cleaned
-    except LLMEmptyResponseError:
-        raise
+        async with breaker("gemini_llm"):
+            raw = await _call_gemini(prompt)
+    except CircuitOpenError:
+        open_providers.append("gemini_llm")
+        logger.error("_invoke_llm: gemini_llm circuit OPEN — no LLM provider available")
+        raise LLMCircuitOpenError(
+            f"circuit OPEN for {', '.join(open_providers)}"
+            + ("" if "groq" in open_providers else "; Groq failed (see logs)"),
+            open_providers=open_providers,
+        )
     except Exception as gemini_exc:
         logger.error("_invoke_llm: Gemini also failed (%s)", gemini_exc)
+        if open_providers:
+            raise LLMCircuitOpenError(
+                f"circuit OPEN for {', '.join(open_providers)}; Gemini failed: {gemini_exc}",
+                open_providers=open_providers,
+            )
         raise LLMUnavailableError(
             f"Both Groq and Gemini failed. Groq: see logs. Gemini: {gemini_exc}"
         )
+
+    cleaned = _strip_fences(raw)
+    if not cleaned:
+        raise LLMEmptyResponseError("Gemini returned empty output after stripping fences")
+    logger.debug("_invoke_llm: Gemini fallback success")
+    return cleaned
 
 
 # ── Public call types ─────────────────────────────────────────────────────────

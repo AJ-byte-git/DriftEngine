@@ -16,6 +16,9 @@ Orchestration:
   1. Check if semantic layer should run (invocation condition).
   2. Call build_semantic_context() to assemble all three layers.
   3. On EmbeddingUnavailableError → SemanticContext with empty RAG, continue.
+     gemini_embedding circuit OPEN → empty RAG, embedding_model_used
+     "circuit_open" (set by rag_retriever; EmbeddingCircuitOpenError is also
+     handled here defensively).  Any other unavailability → "unavailable".
   4. Write semantic_context to state.
 """
 
@@ -24,7 +27,7 @@ import logging
 from app.db.connection import get_connection
 from app.graph.state import GraphState
 from app.inspector.drift import DriftType
-from app.semantic.embeddings import EmbeddingUnavailableError
+from app.semantic.embeddings import EmbeddingCircuitOpenError, EmbeddingUnavailableError
 from app.semantic.naming_conventions import apply_layer1
 from app.semantic.rag_retriever import SemanticContext, build_semantic_context
 
@@ -77,6 +80,18 @@ async def semantic_node(state: GraphState) -> GraphState:
                 target_table=target_table,
                 db_conn=conn,
             )
+    except EmbeddingCircuitOpenError as exc:
+        # Defensive: rag_retriever normally absorbs this and reports circuit_open.
+        logger.warning(
+            "semantic_node: embedding circuit OPEN (%s) — returning empty SemanticContext",
+            exc,
+        )
+        semantic_context = SemanticContext(
+            layer1_overrides={},
+            rag_examples=[],
+            semantic_graph_hints=[],
+            embedding_model_used="circuit_open",
+        )
     except EmbeddingUnavailableError as exc:
         # Degrade gracefully — empty RAG context, LLM still called without it.
         logger.warning(

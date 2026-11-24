@@ -19,11 +19,14 @@ LLM output wrapped in DDLProposal before being returned to state.
 Rules:
 - rule_engine.py must not be imported from llm_agent.py and vice versa.
 - LLMUnavailableError / LLMEmptyResponseError → set terminal_status DLQ, route to memory.
+- LLMCircuitOpenError (LLM provider circuit breaker(s) OPEN, plan.md § Layer 7)
+  → DLQ with terminal_reason "LLM_CIRCUIT_OPEN: ..." — the LLM was skipped.
 """
 
 import logging
 
 from app.agent.llm_agent import (
+    LLMCircuitOpenError,
     LLMEmptyResponseError,
     LLMUnavailableError,
     generate_conflict_ddl,
@@ -194,6 +197,17 @@ async def ddl_node(state: GraphState) -> GraphState:
                     target_table=target_table,
                 ))
 
+        except LLMCircuitOpenError as exc:
+            logger.error(
+                "ddl_node: LLM circuit OPEN for %s.%s (%s) — routing to DLQ",
+                target_table, item.column_name, exc,
+            )
+            return {
+                **state,
+                "ddl_proposal": proposals or None,
+                "terminal_status": "DLQ",
+                "terminal_reason": f"LLM_CIRCUIT_OPEN: LLM skipped for {item.column_name} ({exc})",
+            }
         except (LLMUnavailableError, LLMEmptyResponseError) as exc:
             logger.error(
                 "ddl_node: LLM failed for %s.%s (%s) — routing to DLQ",
