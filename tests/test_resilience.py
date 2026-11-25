@@ -394,14 +394,17 @@ class TestRetryApplication:
         assert FakePool.calls == 1
         assert sleeps == []
 
-    async def test_ping_redis_retries_then_reports_false(self, sleeps, monkeypatch):
+    async def test_ping_redis_is_a_single_attempt(self, sleeps, monkeypatch):
+        """F5: health probe — no retry, fast False on an unreachable Redis."""
         monkeypatch.setattr(settings, "redis_url", "redis://localhost:1/15")
         cache._client = None
+        started = time.monotonic()
         try:
             assert await cache.ping_redis() is False
         finally:
             await cache.close_redis()
-        assert len(sleeps) == settings.retry_max_attempts - 1
+        assert sleeps == []
+        assert time.monotonic() - started < 2.5
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

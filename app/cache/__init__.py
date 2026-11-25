@@ -12,10 +12,11 @@ nothing here may stop the application from starting or serving when Redis is dow
 - ``ping_redis()``  returns True/False and never raises.
 - ``close_redis()`` closes and discards the client; safe to call repeatedly.
 
-Retry (plan.md § Layer 7): idempotent helpers retry transient Redis errors
-(connection / timeout) with exponential backoff + full jitter via
-``app.resilience.retry``.  Today that is the PING behind ``ping_redis()``.
-Non-idempotent commands (INCR, XADD, ...) must not be wrapped.
+Retry (plan.md § Layer 7): idempotent data helpers may retry transient Redis
+errors (``TRANSIENT_REDIS_ERRORS``) with ``app.resilience.retry``.
+Non-idempotent commands (INCR, XADD, SET NX, ...) must not be wrapped.
+``ping_redis()`` is a health probe and is deliberately **not** retried (master
+decision 25): one attempt, bounded by ``_PING_TIMEOUT_SECONDS``.
 
 Host port for the driftengine Redis container is 6380 — never 6379 (foreign).
 """
@@ -28,7 +29,6 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.config import settings
-from app.resilience.retry import retry
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,8 @@ def get_redis() -> aioredis.Redis:
     return _client
 
 
-# Transient Redis errors worth retrying for idempotent commands.
+# Transient Redis errors worth retrying for idempotent commands (for future
+# data helpers; ping_redis() does not retry).
 TRANSIENT_REDIS_ERRORS: tuple[type[BaseException], ...] = (
     RedisConnectionError,
     RedisTimeoutError,
@@ -60,18 +61,15 @@ TRANSIENT_REDIS_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
-@retry(retry_on=TRANSIENT_REDIS_ERRORS, name="redis.ping")
-async def _ping() -> bool:
-    return bool(await asyncio.wait_for(get_redis().ping(), timeout=_PING_TIMEOUT_SECONDS))
-
-
 async def ping_redis() -> bool:
     """Return True if Redis answers PING, False otherwise.  Never raises.
 
-    Transient connection/timeout errors are retried (idempotent read).
+    Health probe: a single attempt, no retry, at most _PING_TIMEOUT_SECONDS.
     """
     try:
-        return await _ping()
+        return bool(
+            await asyncio.wait_for(get_redis().ping(), timeout=_PING_TIMEOUT_SECONDS)
+        )
     except Exception as exc:  # noqa: BLE001 — contract: never raise
         logger.debug("ping_redis: Redis unreachable (%s)", exc)
         return False
