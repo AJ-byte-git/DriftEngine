@@ -727,7 +727,7 @@ HALF_OPEN (probe)
 
 Before any graph execution:
 1. `SELECT 1` against primary with 2s timeout
-2. On failure → do not execute graph → `connectivity_guard_node` sets `terminal_status = "DB_UNAVAILABLE"` and the graph goes directly to END (`memory_node` skipped)
+2. On failure → do not execute graph → `connectivity_guard_node` sets `terminal_status = "DB_UNAVAILABLE"` and the graph goes directly to END (`memory_node` skipped). *As built:* the probe uses its own short-lived connection, not a pooled one, so a saturated or stale pool cannot fake an outage.
 3. The worker sets the job back to `PENDING` and re-queues it after 30s; after 3 attempts the job becomes `CRASHED`
 4. Log partition event with timestamp
 

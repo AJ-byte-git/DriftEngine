@@ -193,9 +193,34 @@ class TestCheckPrimary:
         assert await check_primary(0.3) is False
         assert time.monotonic() - started < 0.3 + 0.4
 
-    async def test_false_when_pool_not_initialised(self, monkeypatch):
+    async def test_uses_postgres_dsn_when_pool_not_initialised(self, monkeypatch):
         monkeypatch.setattr(db_connection, "primary_pool", None)
+        monkeypatch.setattr(settings, "postgres_dsn", TEST_DSN)
+        assert await check_primary(2.0) is True
+        monkeypatch.setattr(settings, "postgres_dsn", _CLOSED_PORT_DSN)
+        started = time.monotonic()
         assert await check_primary(0.5) is False
+        assert time.monotonic() - started < 0.5 + 0.5
+
+    async def test_true_while_pool_fully_checked_out(self, live_primary):
+        """F2: the guard opens its own connection — a saturated pool is not an outage."""
+        held = [await live_primary.getconn() for _ in range(live_primary.max_size)]
+        try:
+            assert live_primary.get_stats()["pool_available"] == 0
+            started = time.monotonic()
+            assert await check_primary(1.0) is True
+            assert time.monotonic() - started < 1.0
+        finally:
+            for conn in held:
+                await live_primary.putconn(conn)
+
+    async def test_probe_does_not_borrow_from_pool(self, live_primary, monkeypatch):
+        async def _no_borrow(*args, **kwargs):
+            raise AssertionError("guard must not use the pool")
+
+        monkeypatch.setattr(live_primary, "getconn", _no_borrow)
+        monkeypatch.setattr(live_primary, "connection", _no_borrow)
+        assert await check_primary(1.0) is True
 
     async def test_one_probe_no_retry(self, monkeypatch):
         probe = AsyncMock(side_effect=OSError("connection refused"))
