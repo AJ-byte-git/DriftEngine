@@ -354,8 +354,8 @@ class TestRetry:
 
 class TestRetryApplication:
 
-    async def test_pool_acquisition_retried_on_pool_timeout(self, sleeps):
-        import psycopg_pool  # noqa: PLC0415
+    async def test_pool_acquisition_retried_on_connection_error(self, sleeps):
+        import psycopg  # noqa: PLC0415
 
         from app.db import connection as db_connection  # noqa: PLC0415
 
@@ -367,27 +367,32 @@ class TestRetryApplication:
             async def getconn(self, timeout=None):
                 FakePool.calls += 1
                 if FakePool.calls < 3:
-                    raise psycopg_pool.PoolTimeout("no connection in time")
+                    raise psycopg.OperationalError("connection reset")
                 return conn
 
         assert await db_connection._acquire(FakePool()) is conn
         assert FakePool.calls == 3
 
-    async def test_pool_closed_not_retried(self, sleeps):
+    @pytest.mark.parametrize("exc_name", ["PoolTimeout", "PoolClosed", "TooManyRequests"])
+    async def test_pool_level_errors_never_retried(self, sleeps, exc_name):
+        """F4: PoolTimeout (already waited the full pool timeout) is never retried."""
         import psycopg_pool  # noqa: PLC0415
 
         from app.db import connection as db_connection  # noqa: PLC0415
+
+        exc_type = getattr(psycopg_pool, exc_name)
 
         class FakePool:
             calls = 0
 
             async def getconn(self, timeout=None):
                 FakePool.calls += 1
-                raise psycopg_pool.PoolClosed("closed")
+                raise exc_type("pool says no")
 
-        with pytest.raises(psycopg_pool.PoolClosed):
+        with pytest.raises(exc_type):
             await db_connection._acquire(FakePool())
         assert FakePool.calls == 1
+        assert sleeps == []
 
     async def test_ping_redis_retries_then_reports_false(self, sleeps, monkeypatch):
         monkeypatch.setattr(settings, "redis_url", "redis://localhost:1/15")

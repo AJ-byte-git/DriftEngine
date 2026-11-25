@@ -19,17 +19,24 @@ Rules (from AGENT.md):
 - All connections must come from these pools — no module creates its own connection.
 - DDL must never run with autocommit=True.
 
-Resilience (plan.md § Layer 7): *acquiring* a connection in ``get_connection()``
-/ ``get_replica_connection()`` is retried with exponential backoff + full
-jitter on ``PoolTimeout`` / ``TooManyRequests`` (``app.resilience.retry``).
-Only the acquisition is retried — the statements run on the yielded connection
-(DDL, INSERT, DLQ and memory writes) are never retried.
+Resilience (plan.md § Layer 7, master decision 25):
+- Both pools run ``AsyncConnectionPool.check_connection`` on every checkout,
+  so a connection killed server-side (DB restart, idle-TCP kill,
+  ``pg_terminate_backend``) is discarded and replaced transparently.
+- *Acquiring* a connection in ``get_connection()`` / ``get_replica_connection()``
+  is retried with exponential backoff + full jitter on **connection errors
+  only** (``psycopg.OperationalError``).  ``PoolTimeout`` (the pool already
+  waited its full timeout), ``PoolClosed`` and ``TooManyRequests`` are never
+  retried, so the worst-case wait stays one pool timeout.
+- Only the acquisition is retried — the statements run on the yielded
+  connection (DDL, INSERT, DLQ and memory writes) are never retried.
 """
 
 import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
+import psycopg
 import psycopg_pool
 from psycopg import AsyncConnection
 
@@ -144,14 +151,26 @@ def get_replica_pool() -> psycopg_pool.AsyncConnectionPool:
     return replica_pool
 
 
+# Pool-level errors that must never be retried: PoolTimeout already waited the
+# whole pool timeout; PoolClosed / TooManyRequests are not connection blips.
+# (All three subclass psycopg.OperationalError.)
+_NO_RETRY_POOL_ERRORS = (
+    psycopg_pool.PoolTimeout,
+    psycopg_pool.PoolClosed,
+    psycopg_pool.TooManyRequests,
+)
+
+
 @retry(
-    retry_on=(psycopg_pool.PoolTimeout, psycopg_pool.TooManyRequests),
+    retry_on=(psycopg.OperationalError,),
+    never_retry=_NO_RETRY_POOL_ERRORS,
     name="db.acquire_connection",
 )
 async def _acquire(pool: psycopg_pool.AsyncConnectionPool) -> AsyncConnection:
-    """Get a connection from *pool*; transient pool errors are retried.
+    """Get a connection from *pool*; connection errors are retried.
 
-    ``PoolClosed`` and everything else propagate immediately.
+    ``PoolTimeout``, ``PoolClosed``, ``TooManyRequests`` and everything else
+    propagate immediately.
     """
     return await pool.getconn()
 
@@ -185,7 +204,7 @@ async def get_connection() -> AsyncGenerator[AsyncConnection, None]:
 
     The connection is returned to the pool automatically on exit,
     even if an exception is raised.  Acquisition (only) is retried on
-    transient pool errors.
+    connection errors (never on PoolTimeout).
     """
     pool = get_pool()
     async with _pooled_connection(pool) as conn:
@@ -197,8 +216,8 @@ async def get_replica_connection() -> AsyncGenerator[AsyncConnection, None]:
     """Async context manager yielding a connection from the read-only replica pool.
 
     Any write attempted through this connection fails with SQLSTATE 25006
-    (read_only_sql_transaction).  Acquisition (only) is retried on transient
-    pool errors.
+    (read_only_sql_transaction).  Acquisition (only) is retried on
+    connection errors (never on PoolTimeout).
     """
     pool = get_replica_pool()
     async with _pooled_connection(pool) as conn:
