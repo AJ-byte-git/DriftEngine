@@ -71,6 +71,7 @@ async def init_pool() -> None:
         conninfo=_to_conninfo(settings.postgres_dsn),
         min_size=2,
         max_size=10,
+        check=psycopg_pool.AsyncConnectionPool.check_connection,
         open=False,  # we open explicitly below so startup errors surface cleanly
     )
     replica = psycopg_pool.AsyncConnectionPool(
@@ -78,6 +79,7 @@ async def init_pool() -> None:
         min_size=2,
         max_size=20,
         kwargs={"options": _REPLICA_OPTIONS},
+        check=psycopg_pool.AsyncConnectionPool.check_connection,
         open=False,
     )
 

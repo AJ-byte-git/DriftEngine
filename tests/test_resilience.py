@@ -907,3 +907,61 @@ class TestEmbeddingWiring:
         state["terminal_status"] = "SUCCESS"
         result = await memory_node_mod.memory_node(state)
         assert result["memory_written"] is True
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# F3 — pooled connections are checked on checkout
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestPoolConnectionCheck:
+
+    async def test_terminated_backend_replaced_transparently(self, monkeypatch):
+        import psycopg  # noqa: PLC0415
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        from app.db import connection as db_connection  # noqa: PLC0415
+        from tests.conftest import TEST_DSN  # noqa: PLC0415
+
+        monkeypatch.setattr(
+            db_connection, "settings",
+            SimpleNamespace(postgres_dsn=TEST_DSN, effective_replica_dsn=TEST_DSN),
+        )
+        monkeypatch.setattr(db_connection, "primary_pool", None)
+        monkeypatch.setattr(db_connection, "replica_pool", None)
+        logging.getLogger("psycopg.pool").setLevel(logging.CRITICAL)
+        await db_connection.init_pool()
+        try:
+            pool = db_connection.primary_pool
+            assert pool._check is psycopg_pool_check()
+            assert db_connection.replica_pool._check is psycopg_pool_check()
+
+            # Check out every idle connection at once to learn all their PIDs.
+            held = [await pool.getconn() for _ in range(pool.min_size)]
+            pids = set()
+            for c in held:
+                cur = await c.execute("SELECT pg_backend_pid()")
+                pids.add((await cur.fetchone())[0])
+                await c.rollback()
+            for c in held:
+                await pool.putconn(c)
+
+            # Kill them server-side from a separate connection.
+            async with await psycopg.AsyncConnection.connect(
+                TEST_DSN.replace("postgresql+psycopg://", "postgresql://"), autocommit=True,
+            ) as admin:
+                for pid in pids:
+                    await admin.execute("SELECT pg_terminate_backend(%s)", (pid,))
+            await asyncio.sleep(0.2)
+
+            async with db_connection.get_connection() as conn:
+                cur = await conn.execute("SELECT pg_backend_pid(), 1")
+                new_pid, one = await cur.fetchone()
+            assert one == 1
+            assert new_pid not in pids
+        finally:
+            await db_connection.close_pool()
+
+
+def psycopg_pool_check():
+    import psycopg_pool  # noqa: PLC0415
+
+    return psycopg_pool.AsyncConnectionPool.check_connection
