@@ -66,13 +66,16 @@ async def write_dlq(
 ) -> None:
     """Write a failed record to dlq_ingestion_failures.
 
-    Only called from this module — never from any other module.
+    Called from this module and from ddl_node's DDL-level dead letter
+    (master decision 25) — the DLQ SQL itself lives only here.
 
     Args:
         target_table:      Intended destination table.
         payload:           Original payload (never modified).
         failure_reason:    TYPE_CONFLICT | VALIDATION_REJECTED |
-                           MAX_RETRIES_EXCEEDED | CONSTRAINT_VIOLATION
+                           MAX_RETRIES_EXCEEDED | CONSTRAINT_VIOLATION |
+                           SHADOW_COLUMN_EXISTS | LLM_CIRCUIT_OPEN |
+                           LLM_UNAVAILABLE (the last three from ddl_node)
         pg_error_message:  PostgreSQL error string.
         pg_traceback:      Full traceback.
         retry_count:       Actual heal_attempts made (not max_retries).

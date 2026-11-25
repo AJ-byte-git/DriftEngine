@@ -718,7 +718,7 @@ HALF_OPEN (probe)
 **Fail-open:** if Redis is unreachable, every breaker behaves as CLOSED, logs a rate-limited WARNING and never raises (CAP table).
 
 **Behavior when circuit OPEN:**
-- LLM path: DDL node skips LLM, routes `NEW_NESTED` and `TYPE_CONFLICT` directly to DLQ with `terminal_reason: LLM_CIRCUIT_OPEN`. Groq OPEN alone → straight to the Gemini fallback. `LLMCircuitOpenError` is raised when no provider produced output and at least one was skipped because its circuit was OPEN. When both providers were tried and failed, the old `LLM unavailable …` reason is kept.
+- LLM path: DDL node skips LLM, routes `NEW_NESTED` and `TYPE_CONFLICT` directly to DLQ with `terminal_reason: LLM_CIRCUIT_OPEN`. "Directly" is enforced by `route_after_ddl`: a DDL-level DLQ goes to memory, skipping validation, execution and healing, and ddl_node writes one `dlq_ingestion_failures` row. Groq OPEN alone → straight to the Gemini fallback. `LLMCircuitOpenError` is raised when no provider produced output and at least one was skipped because its circuit was OPEN. When both providers were tried and failed, the old `LLM unavailable …` reason is kept.
 - Embedding path: SemanticAgent returns empty RAG context, `embedding_model_used: "circuit_open"`
 
 ### Primary Connectivity Guard

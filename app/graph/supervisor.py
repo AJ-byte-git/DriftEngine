@@ -11,7 +11,7 @@ docs/extended-features/plan.md (Phase 4, Amendment A6):
                                 └─ otherwise → inspector
     inspector  → semantic | ddl | execution | memory (defensive)
     semantic   → ddl
-    ddl        → validation
+    ddl        → validation | memory   (DDL-level DLQ / PENDING_REVIEW → memory)
     validation → execution | memory
     execution  → memory | healing
     healing    → memory | healing
@@ -113,6 +113,41 @@ def route_after_inspector(state: GraphState) -> str:
 
     # Only NEW_SCALAR and/or TYPE_WIDENING items remain.
     return "ddl"
+
+
+def route_after_ddl(state: GraphState) -> str:
+    """Route after DDLAgent (master decision 25).
+
+    Every TerminalStatus value is handled explicitly:
+
+    - None                  → validation (normal: proposals, or none needed)
+    - DLQ / PENDING_REVIEW  → memory (set by ddl_node: LLM unavailable,
+                              LLM_CIRCUIT_OPEN, SHADOW_COLUMN_EXISTS — the
+                              payload is dead-lettered; validation, execution
+                              and healing must not run)
+    - DB_UNAVAILABLE        → memory (defensive: the guard normally ends the
+                              graph before ddl; memory_node no-ops on it)
+    - SUCCESS               → memory, with a WARNING (ddl_node never sets it)
+    """
+    terminal_status = state.get("terminal_status")
+
+    if terminal_status is None:
+        return "validation"
+
+    if terminal_status in ("DLQ", "PENDING_REVIEW"):
+        return "memory"
+
+    if terminal_status == "DB_UNAVAILABLE":
+        return "memory"
+
+    if terminal_status == "SUCCESS":
+        logger.warning(
+            "route_after_ddl: unexpected terminal_status=SUCCESS after ddl — routing to memory"
+        )
+        return "memory"
+
+    logger.warning("route_after_ddl: unknown terminal_status=%r — routing to memory", terminal_status)
+    return "memory"
 
 
 def route_after_validation(state: GraphState) -> str:
@@ -220,8 +255,16 @@ def build_graph() -> StateGraph:
     # semantic always routes to ddl (SemanticContext must be ready before DDL).
     graph.add_edge("semantic", "ddl")
 
-    # ddl always routes to validation.
-    graph.add_edge("ddl", "validation")
+    # ddl → validation normally; a DDL-level terminal outcome (DLQ /
+    # PENDING_REVIEW) goes straight to memory (master decision 25).
+    graph.add_conditional_edges(
+        "ddl",
+        route_after_ddl,
+        {
+            "validation": "validation",
+            "memory":     "memory",
+        },
+    )
 
     graph.add_conditional_edges(
         "validation",
