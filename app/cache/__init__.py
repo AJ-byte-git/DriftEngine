@@ -12,6 +12,12 @@ nothing here may stop the application from starting or serving when Redis is dow
 - ``ping_redis()``  returns True/False and never raises.
 - ``close_redis()`` closes and discards the client; safe to call repeatedly.
 
+Retry (plan.md § Layer 7): idempotent data helpers may retry transient Redis
+errors (``TRANSIENT_REDIS_ERRORS``) with ``app.resilience.retry``.
+Non-idempotent commands (INCR, XADD, SET NX, ...) must not be wrapped.
+``ping_redis()`` is a health probe and is deliberately **not** retried (master
+decision 25): one attempt, bounded by ``_PING_TIMEOUT_SECONDS``.
+
 Host port for the driftengine Redis container is 6380 — never 6379 (foreign).
 """
 
@@ -19,6 +25,8 @@ import asyncio
 import logging
 
 import redis.asyncio as aioredis
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.config import settings
 
@@ -43,8 +51,21 @@ def get_redis() -> aioredis.Redis:
     return _client
 
 
+# Transient Redis errors worth retrying for idempotent commands (for future
+# data helpers; ping_redis() does not retry).
+TRANSIENT_REDIS_ERRORS: tuple[type[BaseException], ...] = (
+    RedisConnectionError,
+    RedisTimeoutError,
+    ConnectionError,
+    TimeoutError,  # asyncio.wait_for timeout
+)
+
+
 async def ping_redis() -> bool:
-    """Return True if Redis answers PING, False otherwise.  Never raises."""
+    """Return True if Redis answers PING, False otherwise.  Never raises.
+
+    Health probe: a single attempt, no retry, at most _PING_TIMEOUT_SECONDS.
+    """
     try:
         return bool(
             await asyncio.wait_for(get_redis().ping(), timeout=_PING_TIMEOUT_SECONDS)

@@ -13,6 +13,9 @@ Rules (from AGENT.md ## SemanticAnalysisAgent Node):
 - Query vector_drift_memory with cosine similarity
 - Return top-K as list[RAGExample]
 - If embedding unavailable → return empty list, set embedding_model_used "unavailable"
+- If the gemini_embedding circuit is OPEN → return empty list, set
+  embedding_model_used "circuit_open" (plan.md § Layer 7), and stop embedding
+  the remaining items (they would fail fast anyway)
 - SemanticContext.layer1_overrides populated from naming_conventions.apply_layer1_to_all()
 - SemanticContext.rag_examples populated from vector_store.search_similar()
 - SemanticContext.semantic_graph_hints populated from semantic_graph.get_graph_hints()
@@ -27,7 +30,11 @@ from psycopg import AsyncConnection
 
 from app.config import settings
 from app.inspector.drift import DriftItem, DriftReport, DriftType
-from app.semantic.embeddings import EmbeddingUnavailableError, embed
+from app.semantic.embeddings import (
+    EmbeddingCircuitOpenError,
+    EmbeddingUnavailableError,
+    embed,
+)
 from app.semantic.naming_conventions import apply_layer1_to_all
 from app.semantic.vector_store import search_similar
 
@@ -62,7 +69,7 @@ class SemanticContext:
     layer1_overrides: dict[str, str]          # column_name → overridden PG type
     rag_examples: list[RAGExample]            # top-K from pgvector
     semantic_graph_hints: list[GraphHint]     # cross-table relationship suggestions
-    embedding_model_used: str                 # "gemini" | "local" | "unavailable"
+    embedding_model_used: str                 # "gemini" | "unavailable" | "circuit_open"
 
 
 # ── Context string builder ────────────────────────────────────────────────────
@@ -91,6 +98,9 @@ async def _retrieve_rag_examples(
     """
     try:
         vector, model_used = await embed(context_string)
+    except EmbeddingCircuitOpenError as exc:
+        logger.warning("_retrieve_rag_examples: embedding circuit OPEN — %s", exc)
+        return [], "circuit_open"
     except EmbeddingUnavailableError as exc:
         logger.warning("_retrieve_rag_examples: embedding unavailable — %s", exc)
         return [], "unavailable"
@@ -173,6 +183,13 @@ async def build_semantic_context(
             record_type_filter=None,  # retrieve all relevant record types
             db_conn=db_conn,
         )
+        if m == "circuit_open":
+            # Breaker OPEN: keep any examples already retrieved, but skip the
+            # remaining items.  Report circuit_open unless an earlier item
+            # was actually embedded.
+            if model_used == "unavailable":
+                model_used = "circuit_open"
+            break
         if m != "unavailable":
             model_used = m
         for ex in examples:

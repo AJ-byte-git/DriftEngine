@@ -235,6 +235,8 @@ Every reference to the legacy agent-rules file is replaced by `docs/architecture
 | `schema_cache:{table_name}` | Hot schema snapshot (column name → PG type) | 30 seconds |
 | `circuit:{provider}:state` | Circuit breaker state (CLOSED/OPEN/HALF_OPEN) | No TTL (managed) |
 | `circuit:{provider}:failure_count` | Failure counter for circuit breaker | 60 second window |
+| `circuit:{provider}:opened_at` | Redis-clock epoch seconds of the last trip to OPEN (drives the lazy OPEN → HALF_OPEN check) | No TTL (deleted on CLOSE) |
+| `circuit:{provider}:probe_lock` | HALF_OPEN single-probe lock (`SET NX PX`) | 60 seconds (safety expiry; deleted when the probe ends) |
 
 > There is no `queue_depth` key. Queue depth is derived on demand from `XLEN` + `XPENDING` across the worker streams (Amendment A5).
 
@@ -709,10 +711,14 @@ HALF_OPEN (probe)
   → on failure → OPEN again
 ```
 
-**State stored in Redis:** `circuit:{provider}:state`, `circuit:{provider}:failure_count`
+**State stored in Redis:** `circuit:{provider}:state`, `circuit:{provider}:failure_count`, plus `circuit:{provider}:opened_at` and `circuit:{provider}:probe_lock` (see the Redis key table). A missing `state` key means CLOSED. Every transition runs in one Lua script using the Redis clock, so concurrent workers agree on the state. OPEN → HALF_OPEN is computed lazily on the next call; there is no background task. In HALF_OPEN exactly one caller wins `SET probe_lock NX` and probes; the others fail fast. A success in CLOSED resets the failure count. Thresholds are settings: `CIRCUIT_FAILURE_THRESHOLD=5`, `CIRCUIT_WINDOW_S=60`, `CIRCUIT_COOLDOWN_S=30`.
+
+**What counts as a failure (Phase 4 decision):** any exception from the provider call except `CircuitOpenError`: timeouts, connection errors, 5xx, 429, exhausted internal retries, 4xx caused by the request, **and authentication errors (401/403, invalid or missing API key)**. Auth errors count because a bad key is a persistent, provider-wide failure. Counting it lets the breaker open and fail fast (DLQ `LLM_CIRCUIT_OPEN`, `embedding_model_used: "circuit_open"`) instead of sending every request to a provider that will reject it. Cancellation is not a failure. An empty LLM response counts as a provider success.
+
+**Fail-open:** if Redis is unreachable, every breaker behaves as CLOSED, logs a rate-limited WARNING and never raises (CAP table).
 
 **Behavior when circuit OPEN:**
-- LLM path: DDL node skips LLM, routes `NEW_NESTED` and `TYPE_CONFLICT` directly to DLQ with `terminal_reason: LLM_CIRCUIT_OPEN`
+- LLM path: DDL node skips LLM, routes `NEW_NESTED` and `TYPE_CONFLICT` directly to DLQ with `terminal_reason: LLM_CIRCUIT_OPEN`. "Directly" is enforced by `route_after_ddl`: a DDL-level DLQ goes to memory, skipping validation, execution and healing, and ddl_node writes one `dlq_ingestion_failures` row. Groq OPEN alone → straight to the Gemini fallback. `LLMCircuitOpenError` is raised when no provider produced output and at least one was skipped because its circuit was OPEN. When both providers were tried and failed, the old `LLM unavailable …` reason is kept.
 - Embedding path: SemanticAgent returns empty RAG context, `embedding_model_used: "circuit_open"`
 
 ### Primary Connectivity Guard
@@ -721,7 +727,7 @@ HALF_OPEN (probe)
 
 Before any graph execution:
 1. `SELECT 1` against primary with 2s timeout
-2. On failure → do not execute graph → `connectivity_guard_node` sets `terminal_status = "DB_UNAVAILABLE"` and the graph goes directly to END (`memory_node` skipped)
+2. On failure → do not execute graph → `connectivity_guard_node` sets `terminal_status = "DB_UNAVAILABLE"` and the graph goes directly to END (`memory_node` skipped). *As built:* the probe uses its own short-lived connection, not a pooled one, so a saturated or stale pool cannot fake an outage.
 3. The worker sets the job back to `PENDING` and re-queues it after 30s; after 3 attempts the job becomes `CRASHED`
 4. Log partition event with timestamp
 
@@ -743,6 +749,11 @@ For transient errors (network blips, DB timeouts — not business logic failures
 - `app/resilience/retry.py` — decorator with configurable base delay, max retries, jitter
 - Applied to: DB connection pool acquisition, Redis commands, embedding API calls
 - Not applied to: LLM DDL generation (circuit breaker handles that)
+- **As built (Phase 4):** full jitter (`uniform(0, min(RETRY_MAX_DELAY_S, RETRY_BASE_DELAY_S·2ⁿ⁻¹))`, defaults 0.2 s / 2.0 s, `RETRY_MAX_ATTEMPTS=3` including the first call). It works on sync and async functions and logs each retry at WARNING. It only retries a whitelist of transient exception types. It never retries `CircuitOpenError` or any 4xx, including 401/403 and 429. Applied to:
+  - **acquiring** a pooled connection in `get_connection()` / `get_replica_connection()`, on connection errors only (`psycopg.OperationalError`). It is never retried on `PoolTimeout`, `PoolClosed` or `TooManyRequests`, so the worst case is one pool timeout. Both pools also use `check=AsyncConnectionPool.check_connection`;
+  - the Gemini embedding call, inside the `gemini_embedding` breaker (connection, timeout, 5xx), so one logical call is at most one breaker failure.
+- Never applied to DDL, INSERT, DLQ or memory writes, to circuit-breaker Redis scripts (they fail open instead), to the connectivity guard (one probe), or to `ping_redis()` (a health probe: one attempt, at most 2 s). `_call_groq` keeps its own 2-attempt loop.
+- **Empty API keys:** an empty or whitespace `GROQ_API_KEY` / `GEMINI_API_KEY` makes the provider call fail immediately, with no SDK client and no network call. It counts as a breaker failure, like an auth error, and is warned once per provider per process without logging the value.
 
 ---
 
@@ -986,11 +997,11 @@ Volumes:
 - [ ] Worker crash recovery (PEL reclaim within the same stream → restart crashed worker first, then reclaim)
 
 ### Phase 4 — Resilience Layer (Week 2–3)
-- [ ] `app/resilience/circuit_breaker.py` (Redis-backed state)
-- [ ] `app/resilience/connectivity_guard.py`
-- [ ] `app/resilience/retry.py`
-- [ ] Wire circuit breaker into `llm_agent.py` and `embeddings.py`
-- [ ] Wire connectivity guard as `connectivity_guard_node` into LangGraph supervisor (entry node; `DB_UNAVAILABLE` → END directly, `memory_node` skipped)
+- [x] `app/resilience/circuit_breaker.py` (Redis-backed state)
+- [x] `app/resilience/connectivity_guard.py`
+- [x] `app/resilience/retry.py`
+- [x] Wire circuit breaker into `llm_agent.py` and `embeddings.py`
+- [x] Wire connectivity guard as `connectivity_guard_node` into LangGraph supervisor (entry node; `DB_UNAVAILABLE` → END directly, `memory_node` skipped)
 - [ ] *(GraphState fields, `TerminalStatus` and the `memory_node` `DB_UNAVAILABLE` branch moved to Phase 1 — Amendment A8)*
 
 ### Phase 5 — Caching Layer (Week 3)

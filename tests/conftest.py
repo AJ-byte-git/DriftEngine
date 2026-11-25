@@ -11,27 +11,98 @@ Provides:
                       a configurable canned DDL/SQL string
   - full_db_conn    : non-rollback connection used for integration tests that need
                       committed state across multiple graph nodes
+  - _isolate_redis  : AUTOUSE — every test runs with settings.redis_url pointed at
+                      TEST_REDIS_URL (DB 15), a fresh app.cache client, and DB 15
+                      flushed before and after (no breaker state leaks between tests)
 
 Environment:
   Tests require a real PostgreSQL 16 + pgvector instance.
   Set TEST_POSTGRES_DSN in the environment (or .env.test).
   Default: postgresql://etl_user:etl_pass@localhost:5433/etl_test
+  Redis: TEST_REDIS_URL (default redis://localhost:6380/15).  Never DB 0 (the
+  live app container uses it), never host port 6379 (foreign container).
 """
 
 from __future__ import annotations
 
+import logging
 import os
 from unittest.mock import AsyncMock, patch
+from urllib.parse import urlparse
 
 import psycopg
 import pytest
 import pytest_asyncio
+import redis as redis_sync
 
 # ── Test DSN ──────────────────────────────────────────────────────────────────
 TEST_DSN = os.getenv(
     "TEST_POSTGRES_DSN",
     "postgresql://etl_user:etl_pass@localhost:5433/etl_test",
 )
+
+# ── Test Redis (Amendment A7 / decision 23) ───────────────────────────────────
+TEST_REDIS_URL = os.getenv("TEST_REDIS_URL", "redis://localhost:6380/15")
+
+_log = logging.getLogger(__name__)
+
+
+def _check_test_redis_url(url: str) -> None:
+    """Refuse any Redis URL that could touch live or foreign data."""
+    parsed = urlparse(url)
+    db_part = (parsed.path or "").lstrip("/")
+    db = int(db_part) if db_part else 0
+    if db == 0:
+        raise pytest.UsageError(f"TEST_REDIS_URL must not use DB 0 (live app data): {url}")
+    if (parsed.port or 6379) == 6379:  # no port → Redis default 6379
+        raise pytest.UsageError(
+            f"TEST_REDIS_URL must name a port other than 6379 (foreign Redis): {url}"
+        )
+
+
+_check_test_redis_url(TEST_REDIS_URL)
+
+# Sync client used only for FLUSHDB on the test DB.  A sync client has no event
+# loop affinity, so it works for function-loop and session-loop tests alike.
+_flush_client = redis_sync.Redis.from_url(
+    TEST_REDIS_URL, socket_connect_timeout=1, socket_timeout=1
+)
+_redis_unreachable_logged = False
+
+
+def _flush_test_redis() -> None:
+    """FLUSHDB on the test DB.  Silently skipped if Redis is unreachable."""
+    global _redis_unreachable_logged
+    try:
+        _flush_client.flushdb()
+    except redis_sync.RedisError as exc:
+        if not _redis_unreachable_logged:
+            _redis_unreachable_logged = True
+            _log.warning("test Redis %s unreachable (%s) — FLUSHDB skipped", TEST_REDIS_URL, exc)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_redis(monkeypatch):
+    """Per-test Redis isolation (autouse).
+
+    - settings.redis_url → TEST_REDIS_URL (DB 15) for the whole test, so nothing
+      under test can reach DB 0.
+    - app.cache's client singleton is dropped before and after the test, so no
+      client bound to another URL / event loop survives into the next test.
+    - DB 15 is flushed before and after, so circuit-breaker state never leaks.
+    - If Redis is down, tests that don't use it are unaffected.
+    """
+    from app import cache  # noqa: PLC0415
+    from app.config import settings  # noqa: PLC0415
+
+    monkeypatch.setattr(settings, "redis_url", TEST_REDIS_URL)
+    cache._client = None
+    _flush_test_redis()
+    try:
+        yield
+    finally:
+        cache._client = None
+        _flush_test_redis()
 
 # Fixed mock vectors — always 768-dim.
 MOCK_EMBED_VECTOR: list[float] = [0.1] * 768

@@ -13,8 +13,9 @@ Rules (from AGENT.md ## GraphState Contract):
 - source_id / job_id / db_reachable were added by extended-architecture Phase 1
   (docs/extended-features/plan.md § GraphState Extensions).  Every initial state
   must set source_id (default "default"), job_id (a fresh UUID string) and
-  db_reachable=False.  db_reachable is only set True by connectivity_guard_node
-  (Phase 4); nothing reads it before then.
+  db_reachable=False.  connectivity_guard_node (the graph entry node, Phase 4)
+  sets it True when the primary answers SELECT 1, or leaves it False and sets
+  terminal_status="DB_UNAVAILABLE" (the graph then ends without any write).
 - terminal_status is typed as TerminalStatus | None.  Every node/router that
   branches on it must handle all four values explicitly — an unhandled value
   silently skips writes (HANDOFF Entry 16).
@@ -36,9 +37,9 @@ from app.semantic.rag_retriever import SemanticContext
 from app.validation.syntax import ValidationResult
 
 
-# Terminal outcome of a graph run.  DB_UNAVAILABLE is set by the connectivity
-# guard (Phase 4) when the primary is unreachable; no DDL/INSERT/memory write
-# has happened in that case.
+# Terminal outcome of a graph run.  DB_UNAVAILABLE is set by
+# connectivity_guard_node when the primary is unreachable; the graph ends right
+# there, so no DDL/INSERT/DLQ/memory write has happened in that case.
 TerminalStatus = Literal["SUCCESS", "DLQ", "PENDING_REVIEW", "DB_UNAVAILABLE"]
 
 
@@ -50,7 +51,7 @@ class GraphState(TypedDict):
     job_id: str             # UUID assigned at enqueue time; flows through the graph for tracing
 
     # ── Connectivity guard output ──────────────────────────────────────────────
-    db_reachable: bool      # False at init; set True by connectivity_guard_node (Phase 4)
+    db_reachable: bool      # False at init; set by connectivity_guard_node (graph entry)
 
     # ── InspectorAgent output ──────────────────────────────────────────────────
     drift_report: DriftReport | None

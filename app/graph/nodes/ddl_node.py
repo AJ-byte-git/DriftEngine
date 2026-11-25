@@ -19,11 +19,21 @@ LLM output wrapped in DDLProposal before being returned to state.
 Rules:
 - rule_engine.py must not be imported from llm_agent.py and vice versa.
 - LLMUnavailableError / LLMEmptyResponseError → set terminal_status DLQ, route to memory.
+- LLMCircuitOpenError (LLM provider circuit breaker(s) OPEN, plan.md § Layer 7)
+  → DLQ with terminal_reason "LLM_CIRCUIT_OPEN: ..." — the LLM was skipped.
+- A DDL-level DLQ is terminal: the supervisor routes it straight to memory
+  (route_after_ddl, master decision 25), so validation / execution / healing
+  never run and the payload is not inserted.  Because healing is no longer
+  reached, this node records the dead letter itself — one
+  dlq_ingestion_failures row via app.healing.loop.write_dlq (the only module
+  that holds the DLQ SQL).  failure_reason: SHADOW_COLUMN_EXISTS |
+  LLM_CIRCUIT_OPEN | LLM_UNAVAILABLE.
 """
 
 import logging
 
 from app.agent.llm_agent import (
+    LLMCircuitOpenError,
     LLMEmptyResponseError,
     LLMUnavailableError,
     generate_conflict_ddl,
@@ -32,6 +42,7 @@ from app.agent.llm_agent import (
 from app.agent.rule_engine import DDLProposal, generate_rule_based_ddl
 from app.db.connection import get_connection
 from app.graph.state import GraphState
+from app.healing.loop import write_dlq
 from app.inspector.drift import DriftType
 from app.inspector.catalog import get_columns
 
@@ -68,6 +79,41 @@ async def _shadow_column_exists(table_name: str, column_name: str) -> bool:
     except Exception as exc:
         logger.warning("_shadow_column_exists: query failed — %s", exc)
         return False
+
+
+async def _dead_letter(
+    state: GraphState,
+    proposals: list[DDLProposal],
+    failure_reason: str,
+    terminal_reason: str,
+) -> GraphState:
+    """Record a DDL-level dead letter and return the terminal DLQ state.
+
+    Writes one dlq_ingestion_failures row (best effort — write_dlq logs and
+    swallows its own errors; a connection failure is logged here).  Never raises.
+    """
+    target_table = state["target_table"]
+    try:
+        async with get_connection() as conn:
+            await write_dlq(
+                target_table=target_table,
+                payload=state["payload"],
+                failure_reason=failure_reason,
+                pg_error_message=terminal_reason,
+                pg_traceback=None,
+                retry_count=0,
+                last_attempted_sql=None,
+                rag_context_used=[],
+                conn=conn,
+            )
+    except Exception as exc:  # noqa: BLE001 — the DLQ outcome must still be returned
+        logger.error("ddl_node: could not record DLQ row for %s (%s)", target_table, exc)
+    return {
+        **state,
+        "ddl_proposal": proposals or None,
+        "terminal_status": "DLQ",
+        "terminal_reason": terminal_reason,
+    }
 
 
 async def ddl_node(state: GraphState) -> GraphState:
@@ -170,12 +216,10 @@ async def ddl_node(state: GraphState) -> GraphState:
                         "routing to DLQ (SHADOW_COLUMN_EXISTS) instead of generating more",
                         target_table, item.column_name,
                     )
-                    return {
-                        **state,
-                        "ddl_proposal": proposals or None,
-                        "terminal_status": "DLQ",
-                        "terminal_reason": f"SHADOW_COLUMN_EXISTS: a shadow column for {item.column_name} already exists in {target_table}",
-                    }
+                    return await _dead_letter(
+                        state, proposals, "SHADOW_COLUMN_EXISTS",
+                        f"SHADOW_COLUMN_EXISTS: a shadow column for {item.column_name} already exists in {target_table}",
+                    )
 
                 ddl_sql = await generate_conflict_ddl(
                     table_name=target_table,
@@ -194,17 +238,24 @@ async def ddl_node(state: GraphState) -> GraphState:
                     target_table=target_table,
                 ))
 
+        except LLMCircuitOpenError as exc:
+            logger.error(
+                "ddl_node: LLM circuit OPEN for %s.%s (%s) — routing to DLQ",
+                target_table, item.column_name, exc,
+            )
+            return await _dead_letter(
+                state, proposals, "LLM_CIRCUIT_OPEN",
+                f"LLM_CIRCUIT_OPEN: LLM skipped for {item.column_name} ({exc})",
+            )
         except (LLMUnavailableError, LLMEmptyResponseError) as exc:
             logger.error(
                 "ddl_node: LLM failed for %s.%s (%s) — routing to DLQ",
                 target_table, item.column_name, exc,
             )
-            return {
-                **state,
-                "ddl_proposal": proposals or None,
-                "terminal_status": "DLQ",
-                "terminal_reason": f"LLM unavailable for {item.column_name}: {exc}",
-            }
+            return await _dead_letter(
+                state, proposals, "LLM_UNAVAILABLE",
+                f"LLM unavailable for {item.column_name}: {exc}",
+            )
 
     logger.info(
         "ddl_node: generated %d DDL proposals for table=%s",
