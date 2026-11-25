@@ -7,6 +7,7 @@ os.environ directly and never with hardcoded values.
 """
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -78,6 +79,26 @@ class Settings(BaseSettings):
     retry_base_delay_s: float = 0.2
     retry_max_delay_s: float = 2.0
     retry_max_attempts: int = 3
+
+    # ── Gateway (Phase 2) ─────────────────────────────────────────────────────
+    # Rate limiter (app/gateway/rate_limiter.py): two fixed windows per source_id.
+    rate_limit_per_minute: int = 100
+    rate_limit_burst: int = 20
+    rate_limit_burst_window_s: int = 10
+    # Request idempotency (app/gateway/idempotency.py).  The in-flight marker is
+    # short-lived so a crashed request cannot block its key for long; a stored
+    # result lives for req_ttl; the DDL-dedup cache lives for ddl_ttl.
+    idempotency_req_ttl_s: int = 86400
+    idempotency_inflight_ttl_s: int = 300
+    idempotency_ddl_ttl_s: int = 3600
+    # Backpressure (app/gateway/backpressure.py): queue depth above this → 503.
+    max_queue_depth: int = 500
+    # Number of worker streams (app/queue/streams.py).  B3 spawns this many workers.
+    worker_count: int = 4
+    # Ingestion adapters (app/ingestion/source_router.py): JSON map of
+    # source_id -> adapter name.  Sources not listed use "flat_json".
+    # Example: SOURCE_ADAPTERS={"crm":"nested_json","iot":"key_value"}
+    source_adapters: dict[str, Literal["flat_json", "nested_json", "key_value"]] = {}
 
     @property
     def effective_replica_dsn(self) -> str:
