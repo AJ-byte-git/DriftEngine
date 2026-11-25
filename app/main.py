@@ -7,16 +7,23 @@ Responsibilities:
 - Define the FastAPI app instance with a lifespan context manager.
 - On startup: initialise the psycopg3 connection pool and bootstrap system tables.
 - On shutdown: drain and close the connection pool.
-- Expose the POST /ingest webhook route — routes payloads through the full
-  LangGraph supervisor graph inside the per-table FCFS lock scope.
+- Expose the POST /ingest webhook route.  Pipeline (docs/extended-features/plan.md,
+  Phase 2 — every gateway step runs BEFORE the per-table FCFS lock):
+    1. source + normalize  (X-Source-ID, adapter, schema normalizer)  400 / 422 / 501
+    2. rate limit per source_id                                        429
+    3. request idempotency (only with X-Idempotency-Key)               replay / 409 / 422
+    4. backpressure                                                    503
+    5. FCFS lock + LangGraph supervisor graph
+    6. store the idempotency result (when a key was given)
 """
 
+import dataclasses
 import logging
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator
+from typing import Annotated, Any, AsyncGenerator
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -24,8 +31,13 @@ from pydantic import BaseModel
 from app.cache import close_redis, ping_redis
 from app.db.connection import close_pool, get_connection, init_pool
 from app.db.metadata_tables import bootstrap_metadata_tables
+from app.gateway.backpressure import check_backpressure
+from app.gateway.idempotency import REPLAY_HEADER, request_dedup
+from app.gateway.rate_limiter import check_rate_limit
 from app.graph.state import TerminalStatus
 from app.graph.supervisor import compiled
+from app.ingestion import schema_normalizer, source_router
+from app.ingestion.errors import IngestionError
 from app.queue.fcfs import table_lock
 
 logger = logging.getLogger(__name__)
@@ -104,15 +116,27 @@ app.include_router(dashboard_router, prefix="/dashboard", tags=["dashboard"])
 # ── Request / Response models ─────────────────────────────────────────────────
 
 class IngestRequest(BaseModel):
-    """Incoming JSON payload for the /ingest endpoint.
+    """Incoming JSON payload for the /ingest endpoint (``flat_json`` source shape).
+
+    The route reads the raw body (so source adapters can parse other shapes);
+    this model documents the default shape in OpenAPI.
 
     Fields:
-        table:   Target PostgreSQL table name.
-        payload: Arbitrary JSON record to ingest.
+        table:     Target PostgreSQL table name (letters, digits, underscores).
+        payload:   Non-empty JSON object to ingest.
+        source_id: Optional source identifier (1-64 chars of ``[A-Za-z0-9_.-]``);
+                   the ``X-Source-ID`` header takes precedence.  Default ``"default"``.
     """
 
     table: str
     payload: dict[str, Any]
+    source_id: str | None = None
+
+
+class ErrorResponse(BaseModel):
+    """Body of every gateway rejection (same shape as FastAPI's own errors)."""
+
+    detail: str
 
 
 class IngestResponse(BaseModel):
@@ -260,6 +284,65 @@ def _serialise_memory(state: dict) -> dict | None:
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
+_RETRY_AFTER_HEADER = {
+    "Retry-After": {
+        "description": "Seconds to wait before retrying.",
+        "schema": {"type": "integer"},
+    }
+}
+
+_INGEST_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": (
+            "Processed (see terminal_status).  A replay of an earlier request with the "
+            "same X-Idempotency-Key returns the stored body with "
+            "`Idempotent-Replayed: true`."
+        ),
+        "headers": {
+            REPLAY_HEADER: {
+                "description": "`true` when this is a replay of a stored response.",
+                "schema": {"type": "string", "enum": ["true"]},
+            }
+        },
+    },
+    400: {
+        "model": ErrorResponse,
+        "description": (
+            "Malformed JSON body, invalid `source_id` / `X-Source-ID` "
+            "(1-64 chars of `[A-Za-z0-9_.-]`), or invalid `X-Idempotency-Key` "
+            "(1-255 printable ASCII characters)."
+        ),
+    },
+    409: {
+        "model": ErrorResponse,
+        "description": "A request with the same `X-Idempotency-Key` is still being processed.",
+        "headers": _RETRY_AFTER_HEADER,
+    },
+    422: {
+        "model": ErrorResponse,
+        "description": (
+            "Missing or invalid `table` (must be a safe SQL identifier) or `payload` "
+            "(must be a non-empty object), or the `X-Idempotency-Key` was already "
+            "used with a different request."
+        ),
+    },
+    429: {
+        "model": ErrorResponse,
+        "description": "Rate limit exceeded for this source (100/minute and 20 per 10 s by default).",
+        "headers": _RETRY_AFTER_HEADER,
+    },
+    501: {
+        "model": ErrorResponse,
+        "description": "The adapter configured for this source is not implemented.",
+    },
+    503: {
+        "model": ErrorResponse,
+        "description": "The ingestion queue is at capacity.  `Retry-After: 30`.",
+        "headers": _RETRY_AFTER_HEADER,
+    },
+}
+
+
 @app.post(
     "/ingest",
     response_model=IngestResponse,
@@ -268,80 +351,149 @@ def _serialise_memory(state: dict) -> dict | None:
     description=(
         "Accepts a JSON payload and routes it through the LangGraph supervisor graph. "
         "Schema drift is detected, DDL generated, validated, executed, and the outcome "
-        "written to pgvector memory — all within a single graph invocation."
+        "written to pgvector memory — all within a single graph invocation.\n\n"
+        "**Body** (default `flat_json` shape): `{\"table\": \"orders\", \"payload\": {...}}`, "
+        "optionally with `source_id`.\n\n"
+        "**Headers**\n"
+        "- `X-Source-ID` — identifies the sending source (rate limiting, adapter choice). "
+        "Falls back to `source_id` in the body, then `default`.\n"
+        "- `X-Idempotency-Key` — optional.  Retrying with the same key never processes the "
+        "payload twice: a finished request is replayed (`Idempotent-Replayed: true`), one "
+        "still running gets 409, and reusing the key with a different body gets 422.  "
+        "Results with `terminal_status: DB_UNAVAILABLE` and 5xx errors are not stored, so "
+        "they can be retried.\n\n"
+        "**Pipeline order:** normalize → rate limit → request idempotency → backpressure → "
+        "per-table FCFS lock + graph."
     ),
+    responses=_INGEST_RESPONSES,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": IngestRequest.model_json_schema()}},
+        }
+    },
 )
-async def ingest(request: IngestRequest) -> IngestResponse:
+async def ingest(
+    request: Request,
+    x_source_id: Annotated[
+        str | None,
+        Header(
+            alias="X-Source-ID",
+            description=(
+                "Source identifier: 1-64 characters from `[A-Za-z0-9_.-]`.  "
+                "Overrides `source_id` in the body; default `default`."
+            ),
+        ),
+    ] = None,
+    x_idempotency_key: Annotated[
+        str | None,
+        Header(
+            alias="X-Idempotency-Key",
+            description=(
+                "Optional client-chosen key (1-255 printable ASCII characters), "
+                "scoped per source, for safely retrying this request."
+            ),
+        ),
+    ] = None,
+) -> IngestResponse | JSONResponse:
     """POST /ingest — main webhook entry point.
 
-    Acquires the per-table FCFS lock before invoking the graph so that
-    concurrent requests for the same table are serialized across the
-    DDL-critical path (InspectorAgent → DDL → Validation → DDL execution).
-
-    The INSERT execution happens inside the graph but after the lock is
-    conceptually released (the graph handles this internally via execution_node).
+    Gateway steps 1-4 (normalize, rate limit, idempotency, backpressure) run
+    before the per-table FCFS lock.  The lock then serializes the DDL-critical
+    path (InspectorAgent → DDL → Validation → DDL execution) for concurrent
+    requests to the same table.  The INSERT execution happens inside the graph
+    but after the lock is conceptually released (the graph handles this
+    internally via execution_node).
     """
-    if not request.table or not request.table.strip():
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Field 'table' must be a non-empty string.",
+    # ── 1. Source + normalize ─────────────────────────────────────────────────
+    raw_body = await request.body()
+    try:
+        source_id = source_router.resolve_source_id(raw_body, x_source_id)
+        normalized = source_router.select_adapter(source_id).normalize(raw_body)
+        normalized = schema_normalizer.validate(
+            dataclasses.replace(normalized, source_id=source_id)
         )
+    except IngestionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    if not request.payload:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Field 'payload' must be a non-empty object.",
+    table = normalized.target_table
+    payload = normalized.payload
+
+    # ── 2. Rate limit (429) ───────────────────────────────────────────────────
+    await check_rate_limit(source_id)
+
+    # ── 3. Request idempotency (replay / 409 / 422) ───────────────────────────
+    dedup = await request_dedup(source_id, x_idempotency_key, table, payload)
+    if dedup.replay is not None:
+        logger.info(
+            "Ingest replay — source_id=%s table=%s (X-Idempotency-Key)", source_id, table
+        )
+        return JSONResponse(
+            content=dedup.replay.body,
+            status_code=dedup.replay.status_code,
+            headers={REPLAY_HEADER: "true"},
         )
 
     logger.info(
-        "Received ingest request — table=%s keys=%s",
-        request.table,
-        list(request.payload.keys()),
+        "Received ingest request — source_id=%s table=%s keys=%s",
+        source_id, table, list(payload.keys()),
     )
 
-    # Build the initial GraphState — every field must be present.
-    initial_state = {
-        "payload":           request.payload,
-        "target_table":      request.table,
-        "source_id":         "default",      # Phase 2 takes this from X-Source-ID
-        "job_id":            str(uuid4()),
-        "db_reachable":      False,          # set True by connectivity_guard_node (Phase 4)
-        "drift_report":      None,
-        "semantic_context":  None,
-        "ddl_proposal":      None,
-        "validation_result": None,
-        "insert_statement":  None,
-        "execution_error":   None,
-        "heal_attempts":     0,
-        "last_heal_sql":     None,
-        "memory_written":    False,
-        "terminal_status":   None,
-        "terminal_reason":   None,
-    }
+    try:
+        # ── 4. Backpressure (503) ─────────────────────────────────────────────
+        await check_backpressure()
 
-    # Acquire the per-table FCFS lock for the DDL-critical path.
-    async with table_lock(request.table):
-        final_state = await compiled.ainvoke(initial_state)
+        # Build the initial GraphState — every field must be present.
+        initial_state = {
+            "payload":           payload,
+            "target_table":      table,
+            "source_id":         source_id,
+            "job_id":            str(uuid4()),
+            "db_reachable":      False,      # set True by connectivity_guard_node
+            "drift_report":      None,
+            "semantic_context":  None,
+            "ddl_proposal":      None,
+            "validation_result": None,
+            "insert_statement":  None,
+            "execution_error":   None,
+            "heal_attempts":     0,
+            "last_heal_sql":     None,
+            "memory_written":    False,
+            "terminal_status":   None,
+            "terminal_reason":   None,
+        }
 
-    logger.info(
-        "Ingest complete — table=%s terminal_status=%s",
-        request.table,
-        final_state.get("terminal_status"),
-    )
+        # ── 5. Per-table FCFS lock + graph ────────────────────────────────────
+        async with table_lock(table):
+            final_state = await compiled.ainvoke(initial_state)
 
-    return IngestResponse(
-        status="ok",
-        table=request.table,
-        terminal_status=final_state.get("terminal_status"),
-        terminal_reason=final_state.get("terminal_reason"),
-        trace_inspector=_serialise_inspector(final_state),
-        trace_semantic=_serialise_semantic(final_state),
-        trace_ddl=_serialise_ddl(final_state),
-        trace_validation=_serialise_validation(final_state),
-        trace_execution=_serialise_execution(final_state),
-        trace_healing=_serialise_healing(final_state),
-        trace_memory=_serialise_memory(final_state),
-    )
+        logger.info(
+            "Ingest complete — source_id=%s table=%s terminal_status=%s",
+            source_id, table, final_state.get("terminal_status"),
+        )
+
+        response = IngestResponse(
+            status="ok",
+            table=table,
+            terminal_status=final_state.get("terminal_status"),
+            terminal_reason=final_state.get("terminal_reason"),
+            trace_inspector=_serialise_inspector(final_state),
+            trace_semantic=_serialise_semantic(final_state),
+            trace_ddl=_serialise_ddl(final_state),
+            trace_validation=_serialise_validation(final_state),
+            trace_execution=_serialise_execution(final_state),
+            trace_healing=_serialise_healing(final_state),
+            trace_memory=_serialise_memory(final_state),
+        )
+    except BaseException:
+        # Backpressure 503, an unexpected exception or a cancelled request:
+        # clear the in-flight marker so the client can retry with the same key.
+        await dedup.release()
+        raise
+
+    # ── 6. Store the idempotency result ───────────────────────────────────────
+    await dedup.complete(status.HTTP_200_OK, response.model_dump(mode="json"))
+    return response
 
 
 @app.get("/health", summary="Health check")
