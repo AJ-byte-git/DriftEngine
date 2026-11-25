@@ -16,6 +16,12 @@ Orchestration per DriftItem:
 One DDLProposal per DriftItem — never batched.
 LLM output wrapped in DDLProposal before being returned to state.
 
+DDL dedup (app.gateway.idempotency.ddl_dedup): before generating anything, a Redis
+lookup keyed by (source_id, table, drift fingerprint) may return the DDLProposal
+list that already committed for an identical drift event.  A hit skips only
+generation — validation and execution still run.  TYPE_CONFLICT drift never uses
+the cache.  execution_node writes the key after the DDL commits.
+
 Rules:
 - rule_engine.py must not be imported from llm_agent.py and vice versa.
 - LLMUnavailableError / LLMEmptyResponseError → set terminal_status DLQ, route to memory.
@@ -41,6 +47,7 @@ from app.agent.llm_agent import (
 )
 from app.agent.rule_engine import DDLProposal, generate_rule_based_ddl
 from app.db.connection import get_connection
+from app.gateway.idempotency import ddl_dedup
 from app.graph.state import GraphState
 from app.healing.loop import write_dlq
 from app.inspector.drift import DriftType
@@ -125,6 +132,19 @@ async def ddl_node(state: GraphState) -> GraphState:
     if drift_report is None:
         logger.warning("ddl_node: drift_report is None — skipping")
         return state
+
+    # ── DDL dedup (plan.md § Layer 2, Part A) ────────────────────────────────
+    # A hit replaces proposal *generation* only: the cached proposals still go
+    # through validation_node and execution_node like freshly generated ones.
+    # Written by execution_node after the DDL commits; fail-open without Redis.
+    cached = await ddl_dedup(state.get("source_id", "default"), target_table, drift_report)
+    if cached is not None:
+        logger.info(
+            "ddl_node: DDL dedup hit for table=%s — reusing %d cached proposals "
+            "(generation skipped; validation and execution still run)",
+            target_table, len(cached),
+        )
+        return {**state, "ddl_proposal": cached}
 
     # Extract Layer 1 overrides if semantic context is available.
     # For pure scalar paths the semantic node is skipped and semantic_context
