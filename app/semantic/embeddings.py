@@ -23,6 +23,9 @@ Resilience (plan.md § Layer 7):
     ``EmbeddingUnavailableError``) without calling the API.  Callers that
     already handle ``EmbeddingUnavailableError`` keep working; the semantic
     layer reports ``embedding_model_used="circuit_open"`` for it.
+  - Empty GEMINI_API_KEY → ``EmbeddingMissingKeyError`` (an
+    ``EmbeddingUnavailableError``) immediately: no SDK call, no network, no
+    retry; counts as a breaker failure; warned once per process.
 
 Rules:
 - Never mix embedding dimensions in the same pgvector index query.
@@ -36,6 +39,7 @@ import asyncio
 import logging
 
 from app.config import settings
+from app.resilience.api_keys import api_key_missing
 from app.resilience.circuit_breaker import CircuitOpenError, breaker
 from app.resilience.retry import retry
 
@@ -61,6 +65,10 @@ class EmbeddingCircuitOpenError(EmbeddingUnavailableError):
     """Raised when the ``gemini_embedding`` circuit is OPEN — no API call made."""
 
 
+class EmbeddingMissingKeyError(EmbeddingUnavailableError):
+    """Raised (before any SDK/network use) when GEMINI_API_KEY is empty."""
+
+
 # ── Transient errors (retried inside the breaker) ─────────────────────────────
 
 def _transient_embedding_errors() -> tuple[type[BaseException], ...]:
@@ -83,8 +91,12 @@ TRANSIENT_EMBEDDING_ERRORS = _transient_embedding_errors()
 async def _embed_gemini(text: str) -> list[float]:
     """Call Gemini text-embedding-004 and return a 768-dim vector.
 
-    Raises Exception on any API error.
+    Raises Exception on any API error; EmbeddingMissingKeyError (not retried)
+    when GEMINI_API_KEY is empty.
     """
+    if api_key_missing("gemini_embedding", settings.gemini_api_key, "GEMINI_API_KEY"):
+        raise EmbeddingMissingKeyError("GEMINI_API_KEY is empty — Gemini embedding not called")
+
     import google.generativeai as genai  # noqa: PLC0415
 
     genai.configure(api_key=settings.gemini_api_key)
@@ -138,6 +150,9 @@ async def embed(text: str) -> tuple[list[float], str]:
         raise EmbeddingCircuitOpenError(
             f"Gemini embedding skipped: {open_err}"
         ) from open_err
+    except EmbeddingMissingKeyError as missing:
+        logger.debug("embed: %s", missing)  # warned once by api_key_missing()
+        raise
     except Exception as gemini_err:
         logger.error("embed: Gemini failed (%s)", gemini_err)
         raise EmbeddingUnavailableError(

@@ -30,6 +30,9 @@ Circuit breakers (plan.md § Layer 7, app/resilience/circuit_breaker.py):
   ``LLMUnavailableError`` (unchanged).
 - Applies to all three call types, self-heal included.
 - No retry decorator on LLM generation — the breaker covers it.
+- Empty GROQ_API_KEY / GEMINI_API_KEY → that provider call raises
+  LLMMissingKeyError (an LLMUnavailableError) immediately: no SDK client, no
+  network.  It counts as a breaker failure; warned once per process.
 
 Call types:
   - Nested DDL    : PROMPT_NESTED_DDL   (NEW_NESTED drift)
@@ -47,6 +50,7 @@ import time
 from app.agent.prompts import PROMPT_NESTED_DDL, PROMPT_SELF_HEAL, PROMPT_TYPE_CONFLICT
 from app.config import settings
 from app.inspector.drift import DriftItem, DriftType
+from app.resilience.api_keys import api_key_missing
 from app.resilience.circuit_breaker import CircuitOpenError, breaker
 
 logger = logging.getLogger(__name__)
@@ -61,6 +65,10 @@ class LLMUnavailableError(Exception):
         self.message = message
         self.pg_error_message = pg_error_message
         self.pg_traceback = pg_traceback
+
+
+class LLMMissingKeyError(LLMUnavailableError):
+    """Raised (before any SDK/network use) when a provider's API key is empty."""
 
 
 class LLMCircuitOpenError(LLMUnavailableError):
@@ -142,7 +150,11 @@ async def _call_groq(prompt: str) -> str:
     """Call Groq llama3-70b-8192 and return stripped text output.
 
     Retries once after 2s on 429 or timeout before raising.
+    Empty GROQ_API_KEY → LLMMissingKeyError, before the SDK is touched.
     """
+    if api_key_missing("groq", settings.groq_api_key, "GROQ_API_KEY"):
+        raise LLMMissingKeyError("GROQ_API_KEY is empty — Groq not called")
+
     from groq import Groq, RateLimitError  # noqa: PLC0415
 
     loop = asyncio.get_event_loop()
@@ -180,7 +192,13 @@ async def _call_groq(prompt: str) -> str:
 # ── Gemini call ───────────────────────────────────────────────────────────────
 
 async def _call_gemini(prompt: str) -> str:
-    """Call Gemini Flash and return stripped text output."""
+    """Call Gemini Flash and return stripped text output.
+
+    Empty GEMINI_API_KEY → LLMMissingKeyError, before the SDK is touched.
+    """
+    if api_key_missing("gemini_llm", settings.gemini_api_key, "GEMINI_API_KEY"):
+        raise LLMMissingKeyError("GEMINI_API_KEY is empty — Gemini not called")
+
     import google.generativeai as genai  # noqa: PLC0415
 
     genai.configure(api_key=settings.gemini_api_key)
@@ -219,7 +237,10 @@ async def _invoke_llm(prompt: str) -> str:
         open_providers.append("groq")
         logger.warning("_invoke_llm: groq circuit OPEN — going straight to Gemini fallback")
     except Exception as groq_exc:
-        logger.warning("_invoke_llm: Groq failed (%s) — trying Gemini", groq_exc)
+        # Missing key was already warned once by api_key_missing().
+        (logger.debug if isinstance(groq_exc, LLMMissingKeyError) else logger.warning)(
+            "_invoke_llm: Groq failed (%s) — trying Gemini", groq_exc
+        )
     else:
         cleaned = _strip_fences(raw)
         if not cleaned:
@@ -240,7 +261,9 @@ async def _invoke_llm(prompt: str) -> str:
             open_providers=open_providers,
         )
     except Exception as gemini_exc:
-        logger.error("_invoke_llm: Gemini also failed (%s)", gemini_exc)
+        (logger.debug if isinstance(gemini_exc, LLMMissingKeyError) else logger.error)(
+            "_invoke_llm: Gemini also failed (%s)", gemini_exc
+        )
         if open_providers:
             raise LLMCircuitOpenError(
                 f"circuit OPEN for {', '.join(open_providers)}; Gemini failed: {gemini_exc}",

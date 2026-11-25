@@ -828,6 +828,9 @@ class TestEmbeddingWiring:
     ):
         import google.generativeai as genai  # noqa: PLC0415
 
+        monkeypatch.setattr(settings, "gemini_api_key", "dummy-test-key")
+        monkeypatch.setattr(genai, "configure", lambda **kw: None)
+
         calls = 0
 
         def _embed_content(**kwargs):
@@ -843,6 +846,9 @@ class TestEmbeddingWiring:
 
     async def test_auth_error_not_retried_but_counted(self, r15, sleeps, monkeypatch):
         import google.generativeai as genai  # noqa: PLC0415
+
+        monkeypatch.setattr(settings, "gemini_api_key", "dummy-test-key")
+        monkeypatch.setattr(genai, "configure", lambda **kw: None)
 
         calls = 0
 
@@ -915,6 +921,135 @@ class TestEmbeddingWiring:
         state["terminal_status"] = "SUCCESS"
         result = await memory_node_mod.memory_node(state)
         assert result["memory_written"] is True
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# F6 — empty API keys fail fast (no SDK client, no network)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.fixture
+def no_sdk(monkeypatch):
+    """Make every SDK entry point explode if touched; record any touch."""
+    import google.generativeai as genai  # noqa: PLC0415
+    import groq  # noqa: PLC0415
+
+    from app.resilience import api_keys  # noqa: PLC0415
+
+    touched: list[str] = []
+
+    def _boom(name):
+        def _f(*args, **kwargs):
+            touched.append(name)
+            raise AssertionError(f"SDK entry point {name} must not be used")
+        return _f
+
+    monkeypatch.setattr(groq, "Groq", _boom("groq.Groq"))
+    monkeypatch.setattr(genai, "configure", _boom("genai.configure"))
+    monkeypatch.setattr(genai, "GenerativeModel", _boom("genai.GenerativeModel"))
+    monkeypatch.setattr(genai, "embed_content", _boom("genai.embed_content"))
+
+    real_get_loop = asyncio.get_event_loop
+
+    class _NoExecutorLoop:
+        def __init__(self, loop):
+            self._loop = loop
+
+        def run_in_executor(self, *args, **kwargs):
+            touched.append("run_in_executor")
+            raise AssertionError("no executor (network) call expected")
+
+        def __getattr__(self, item):
+            return getattr(self._loop, item)
+
+    monkeypatch.setattr(llm_agent.asyncio, "get_event_loop",
+                        lambda: _NoExecutorLoop(real_get_loop()))
+    api_keys.reset_warnings()
+    yield touched
+    api_keys.reset_warnings()
+
+
+class TestEmptyApiKeys:
+
+    @pytest.mark.parametrize("value", ["", "   "])
+    async def test_groq_empty_key_fails_fast(self, r15, no_sdk, monkeypatch, value):
+        monkeypatch.setattr(settings, "groq_api_key", value)
+        with pytest.raises(llm_agent.LLMUnavailableError) as info:
+            async with breaker("groq"):
+                await llm_agent._call_groq("prompt")
+        assert isinstance(info.value, llm_agent.LLMMissingKeyError)
+        assert no_sdk == []
+        assert await r15.get("circuit:groq:failure_count") == "1"
+
+    @pytest.mark.parametrize("value", ["", "\t "])
+    async def test_gemini_llm_empty_key_fails_fast(self, r15, no_sdk, monkeypatch, value):
+        monkeypatch.setattr(settings, "gemini_api_key", value)
+        with pytest.raises(llm_agent.LLMMissingKeyError):
+            async with breaker("gemini_llm"):
+                await llm_agent._call_gemini("prompt")
+        assert no_sdk == []
+        assert await r15.get("circuit:gemini_llm:failure_count") == "1"
+
+    async def test_gemini_embedding_empty_key_fails_fast(self, r15, no_sdk, sleeps, monkeypatch):
+        monkeypatch.setattr(settings, "gemini_api_key", "")
+        with pytest.raises(embeddings.EmbeddingUnavailableError) as info:
+            await embeddings.embed("text")
+        assert isinstance(info.value, embeddings.EmbeddingMissingKeyError)
+        assert no_sdk == []
+        assert sleeps == []  # not retried
+        assert await r15.get("circuit:gemini_embedding:failure_count") == "1"
+
+    async def test_both_llm_keys_empty_invoke_raises_unavailable(self, r15, no_sdk, monkeypatch):
+        monkeypatch.setattr(settings, "groq_api_key", "")
+        monkeypatch.setattr(settings, "gemini_api_key", "")
+        with pytest.raises(llm_agent.LLMUnavailableError) as info:
+            await llm_agent._invoke_llm("prompt")
+        assert not isinstance(info.value, llm_agent.LLMCircuitOpenError)
+        assert no_sdk == []
+
+    async def test_empty_key_trips_breaker_like_auth_error(self, r15, no_sdk, monkeypatch):
+        monkeypatch.setattr(settings, "gemini_api_key", "")
+        for _ in range(settings.circuit_failure_threshold):
+            with pytest.raises(embeddings.EmbeddingMissingKeyError):
+                await embeddings.embed("text")
+        assert await get_state("gemini_embedding") == "OPEN"
+        with pytest.raises(embeddings.EmbeddingCircuitOpenError):
+            await embeddings.embed("text")
+        assert no_sdk == []
+
+    async def test_warning_once_per_provider_without_key_value(
+        self, r15, no_sdk, monkeypatch, caplog,
+    ):
+        monkeypatch.setattr(settings, "groq_api_key", "")
+        monkeypatch.setattr(settings, "gemini_api_key", " ")
+        with caplog.at_level(logging.DEBUG):
+            for _ in range(3):
+                with pytest.raises(llm_agent.LLMUnavailableError):
+                    await llm_agent._invoke_llm("prompt")
+                with pytest.raises(embeddings.EmbeddingUnavailableError):
+                    await embeddings.embed("text")
+        key_warnings = [
+            r for r in caplog.records
+            if r.name == "app.resilience.api_keys" and r.levelno == logging.WARNING
+        ]
+        assert sorted(r.args[0] for r in key_warnings) == ["gemini_embedding", "gemini_llm", "groq"]
+        assert all("is empty" in r.getMessage() for r in key_warnings)
+        # No WARNING+ from the call sites for the missing key on every call.
+        noisy = [r for r in caplog.records
+                 if r.levelno >= logging.WARNING
+                 and r.name in ("app.agent.llm_agent", "app.semantic.embeddings")]
+        assert noisy == []
+
+    async def test_key_value_never_logged(self, r15, monkeypatch, caplog):
+        """A real-looking key that is set is never echoed anywhere in logs."""
+        from app.resilience import api_keys  # noqa: PLC0415
+
+        secret = "gsk_THIS_MUST_NEVER_APPEAR_IN_LOGS"
+        assert api_keys.api_key_missing("groq", secret, "GROQ_API_KEY") is False
+        with caplog.at_level(logging.DEBUG):
+            api_keys.reset_warnings()
+            api_keys.api_key_missing("groq", "", "GROQ_API_KEY")
+        assert all(secret not in r.getMessage() for r in caplog.records)
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # F3 — pooled connections are checked on checkout

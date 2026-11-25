@@ -750,10 +750,10 @@ For transient errors (network blips, DB timeouts — not business logic failures
 - Applied to: DB connection pool acquisition, Redis commands, embedding API calls
 - Not applied to: LLM DDL generation (circuit breaker handles that)
 - **As built (Phase 4):** full jitter (`uniform(0, min(RETRY_MAX_DELAY_S, RETRY_BASE_DELAY_S·2ⁿ⁻¹))`, defaults 0.2 s / 2.0 s, `RETRY_MAX_ATTEMPTS=3` including the first call). It works on sync and async functions and logs each retry at WARNING. It only retries a whitelist of transient exception types. It never retries `CircuitOpenError` or any 4xx, including 401/403 and 429. Applied to:
-  - **acquiring** a pooled connection in `get_connection()` / `get_replica_connection()` (`PoolTimeout`, `TooManyRequests`);
-  - the Redis `PING` behind `ping_redis()`, the only idempotent `app/cache` helper with I/O today;
+  - **acquiring** a pooled connection in `get_connection()` / `get_replica_connection()`, on connection errors only (`psycopg.OperationalError`). It is never retried on `PoolTimeout`, `PoolClosed` or `TooManyRequests`, so the worst case is one pool timeout. Both pools also use `check=AsyncConnectionPool.check_connection`;
   - the Gemini embedding call, inside the `gemini_embedding` breaker (connection, timeout, 5xx), so one logical call is at most one breaker failure.
-- Never applied to DDL, INSERT, DLQ or memory writes, to circuit-breaker Redis scripts (they fail open instead), or to the connectivity guard (one probe). `_call_groq` keeps its own 2-attempt loop.
+- Never applied to DDL, INSERT, DLQ or memory writes, to circuit-breaker Redis scripts (they fail open instead), to the connectivity guard (one probe), or to `ping_redis()` (a health probe: one attempt, at most 2 s). `_call_groq` keeps its own 2-attempt loop.
+- **Empty API keys:** an empty or whitespace `GROQ_API_KEY` / `GEMINI_API_KEY` makes the provider call fail immediately, with no SDK client and no network call. It counts as a breaker failure, like an auth error, and is warned once per provider per process without logging the value.
 
 ---
 
