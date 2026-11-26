@@ -107,6 +107,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["*"],
+    # Gateway response headers the dashboard's JS must be able to read cross-origin.
+    expose_headers=["Retry-After", "Idempotent-Replayed"],
 )
 
 from app.routers.dashboard import router as dashboard_router  # noqa: E402

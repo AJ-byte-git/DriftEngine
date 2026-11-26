@@ -575,3 +575,57 @@ class TestOpenAPI:
         schema = (await client.get("/openapi.json")).json()
         assert "/health" in schema["paths"]
         assert any(p.startswith("/dashboard/") for p in schema["paths"])
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# CORS — the gateway headers are exposed to the browser (H1)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+ORIGIN = "http://localhost:9999"
+
+
+def _exposed(r: httpx.Response) -> set[str]:
+    raw = r.headers.get("access-control-expose-headers", "")
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
+
+
+class TestCorsExposesGatewayHeaders:
+
+    async def test_429_exposes_retry_after_and_idempotent_replayed(
+        self, table, client, monkeypatch,
+    ):
+        monkeypatch.setattr(settings, "rate_limit_burst", 1)
+        await _wait_for_safe_window(10, needed_s=2.0)
+        h = {"Origin": ORIGIN}
+        assert (await client.post("/ingest", json=_body(table), headers=h)).status_code == 200
+        r = await client.post("/ingest", json=_body(table), headers=h)
+        assert r.status_code == 429
+        assert int(r.headers["Retry-After"]) >= 1
+        assert {"retry-after", "idempotent-replayed"} <= _exposed(r)
+        assert r.headers["access-control-allow-origin"] == ORIGIN
+        assert r.headers["access-control-allow-credentials"] == "true"
+
+    async def test_idempotent_replay_exposes_the_gateway_headers(self, table, client):
+        h = {"Origin": ORIGIN, "X-Idempotency-Key": "cors-k1"}
+        first = await client.post("/ingest", json=_body(table), headers=h)
+        replay = await client.post("/ingest", json=_body(table), headers=h)
+        assert first.status_code == replay.status_code == 200
+        assert "Idempotent-Replayed" not in first.headers
+        assert replay.headers["Idempotent-Replayed"] == "true"
+        assert {"retry-after", "idempotent-replayed"} <= _exposed(first)
+        assert {"retry-after", "idempotent-replayed"} <= _exposed(replay)
+
+    async def test_other_cors_settings_are_unchanged(self, client):
+        ok = await client.get("/health", headers={"Origin": ORIGIN})
+        assert ok.headers["access-control-allow-origin"] == ORIGIN
+        assert ok.headers["access-control-allow-credentials"] == "true"
+        other = await client.get("/health", headers={"Origin": "http://evil.example"})
+        assert "access-control-allow-origin" not in other.headers
+        pre = await client.options(
+            "/ingest",
+            headers={"Origin": ORIGIN, "Access-Control-Request-Method": "POST",
+                     "Access-Control-Request-Headers": "x-idempotency-key"},
+        )
+        assert pre.status_code == 200
+        assert set(pre.headers["access-control-allow-methods"].replace(" ", "").split(",")) == {
+            "GET", "POST", "PATCH"}
