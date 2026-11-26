@@ -157,8 +157,8 @@ A separate `worker` compose service (same image as `app`) runs `worker_manager` 
 asyncio tasks. The `app` service only enqueues.
 
 **A5 — Queue depth.**
-`queue_depth` is derived from `XLEN` and `XPENDING` across the worker streams. The `INCR`/`DECR`
-counter is removed (Backpressure guard, Redis key table).
+`queue_depth` is derived from the worker streams, not counted. The `INCR`/`DECR` counter is removed
+(Backpressure guard, Redis key table). *The formula was refined in A11 (`lag + pending`, not `XLEN + XPENDING`).*
 
 **A6 — `DB_UNAVAILABLE` flow.**
 `connectivity_guard_node` → END directly, so `memory_node` is skipped. The worker sees
@@ -183,6 +183,11 @@ containers and must never be targeted.
 
 **A10 — References.**
 Every reference to the legacy agent-rules file is replaced by `docs/architecture/agent-guide.md`.
+
+**A11 — Queue depth (2026-11-25).**
+Supersedes the formula in A5: `queue_depth = Σ (lag + pending)` over the worker streams, read from `XINFO GROUPS` for the
+`drift-workers` group. `XLEN + XPENDING` double-counts every delivered-but-not-yet-deleted entry. Stream and group names live
+in `app/queue/streams.py`.
 
 ---
 
@@ -225,9 +230,10 @@ Every reference to the legacy agent-rules file is replaced by `docs/architecture
 
 | Key Pattern | Purpose | TTL |
 |---|---|---|
-| `idempotency:ddl:{sha256_of_drift_fingerprint}` | DDL dedup — skip re-migration if same schema drift already handled | 1 hour |
-| `idempotency:req:{client_supplied_key}` | Request retry dedup — client-supplied `X-Idempotency-Key` | 24 hours |
-| `ratelimit:{source_id}:{window}` | Token bucket per source | 1 minute window |
+| `idempotency:ddl:{sha256(source_id, target_table, drift_fingerprint)}` | DDL dedup — cached `DDLProposal` list, written after the DDL commits | 1 hour (`IDEMPOTENCY_DDL_TTL_S`) |
+| `idempotency:req:{source_id}:{client_supplied_key}` | Request retry dedup — client-supplied `X-Idempotency-Key`, **scoped per source**. Holds an `in_flight` marker, then the `complete` response | 5 min while in flight (`IDEMPOTENCY_INFLIGHT_TTL_S`), 24 hours once complete (`IDEMPOTENCY_REQ_TTL_S`) |
+| `ratelimit:{source_id}:m:{epoch_minute}` | Fixed-window counter, 100 requests / minute per source | `EXPIREAT` the end of that minute |
+| `ratelimit:{source_id}:b:{epoch_10s_bucket}` | Fixed-window counter, 20 requests / 10 s burst per source | `EXPIREAT` the end of that 10 s bucket |
 | `ingestion_jobs:{worker_id}` | Redis Stream — one per worker, each with its own consumer group | No TTL (trimmed by `MAXLEN`) |
 | `job:{job_id}:status` | Job state (PENDING/RUNNING/SUCCESS/FAILED/CRASHED) | 48 hours |
 | `job:{job_id}:progress` | `current_node` + per-node progress, written by the worker while streaming the graph | 48 hours |
@@ -238,7 +244,7 @@ Every reference to the legacy agent-rules file is replaced by `docs/architecture
 | `circuit:{provider}:opened_at` | Redis-clock epoch seconds of the last trip to OPEN (drives the lazy OPEN → HALF_OPEN check) | No TTL (deleted on CLOSE) |
 | `circuit:{provider}:probe_lock` | HALF_OPEN single-probe lock (`SET NX PX`) | 60 seconds (safety expiry; deleted when the probe ends) |
 
-> There is no `queue_depth` key. Queue depth is derived on demand from `XLEN` + `XPENDING` across the worker streams (Amendment A5).
+> There is no `queue_depth` key. Queue depth is derived on demand as `lag + pending` per worker stream from `XINFO GROUPS` (Amendments A5, A11).
 
 ---
 
@@ -276,6 +282,8 @@ POST /ingest
   → pass to gateway layer
 ```
 
+`source_id` precedence: `X-Source-ID` header → `source_id` in the body → `"default"`; it must be 1–64 characters of `[A-Za-z0-9_.-]` (HTTP 400 otherwise). The adapter for a source comes from `SOURCE_ADAPTERS` (a JSON map `source_id → flat_json | nested_json | key_value`); unlisted sources use `flat_json`, and the two unimplemented adapters make `/ingest` answer **501**. Malformed JSON → 400; a missing or invalid `table` (must be a safe SQL identifier) or `payload` (non-empty object) → 422.
+
 > **Phase 2:** `POST /ingest` stays synchronous — after the gateway checks it invokes the graph in-process and returns today's response shape. **Phase 3:** `POST /ingest` instead enqueues and returns `202` + `job_id`; `POST /ingest/sync` keeps the synchronous behaviour permanently for dev and demo (Amendment A1).
 
 ---
@@ -298,10 +306,12 @@ Where `drift_fingerprint` is computed from the detected drift items — not the 
 
 **Flow:**
 1. InspectorAgent produces `DriftReport`
-2. DDL node computes `drift_fingerprint` from drift items
+2. DDL node computes `drift_fingerprint` from the drifting items (`NO_DRIFT` items are not schema changes and are left out)
 3. `GET idempotency:ddl:{sha256}` from Redis
-4. If exists → skip DDL generation, return cached `DDLProposal` (schema already migrated)
-5. If not exists → proceed, write key after DDL commits successfully (TTL: 1 hour)
+4. If exists → skip DDL **generation** (rule engine or LLM) and reuse the cached `DDLProposal` list. Validation and execution **still run** on it — the cache only saves generation
+5. If not exists → proceed; `execution_node` writes the key **after the DDL has committed** (TTL: 1 hour)
+
+**Scope and limits (Phase 2 evaluation):** the FCFS lock already serializes each table and, once a column exists, the inspector reports no drift, so the same drift event rarely reaches `ddl_node` twice. A hit needs the drift to *reappear* after a committed DDL — a schema reset/dropped column inside the TTL, or a second API process. The cache is deliberately **not** used for `TYPE_CONFLICT` drift, and proposals with `requires_human_review` are never stored: a shadow-column proposal is meant to be reviewed, and the shadow-column guard already stops repeats. Redis down → fail-open (no cache).
 
 **Why not the raw payload:** `{order_id: 1, amount: 99.99}` arriving twice from an upstream retry is two legitimate records that must both be inserted. Hashing the payload and deduplicating would cause silent data loss. DDL dedup keys on the *schema change*, not the data.
 
@@ -315,11 +325,17 @@ Where `drift_fingerprint` is computed from the detected drift items — not the 
 
 **Mechanism:** Client sends `X-Idempotency-Key: <uuid>` header on the original request and any retries. Server caches the job result against this key.
 
-**Flow:**
-1. Check `X-Idempotency-Key` header — if absent, skip (non-idempotent request)
-2. `GET idempotency:req:{key}` from Redis
-3. If exists → return cached `{job_id, status, result}` immediately (200, not 202)
-4. If not exists → proceed, write key with `job_id` after job is enqueued (TTL: 24 hours)
+**Flow (Phase 2, synchronous `/ingest`):**
+1. Check `X-Idempotency-Key` header — if absent, skip (non-idempotent request). It must be 1–255 printable ASCII characters (HTTP 400 otherwise)
+2. Atomically claim `idempotency:req:{source_id}:{key}` with `SET … NX EX 300` and an `in_flight` marker that carries the request hash (`sha256` of `source_id` + `table` + `payload`, sorted-key JSON)
+3. If the key already exists:
+   - `in_flight` → **409** + `Retry-After: 1` (duplicate while the first request runs)
+   - `complete`, same request hash → **replay**: 200, the stored body, header `Idempotent-Replayed: true`
+   - `complete`, different request hash → **422** (key reused with a different request)
+4. After the graph runs, store `{state: complete, req_hash, status_code, body}` (TTL: 24 hours). `DB_UNAVAILABLE` results and 5xx are **not** stored — the marker is deleted so the client can retry. An exception or a rejection after the claim (e.g. backpressure 503) also deletes the marker
+5. Redis unreachable → dedup is skipped (fail-open)
+
+In Phase 3 the stored value becomes `{job_id, status, result}` and the first response is `202`.
 
 **Why client-supplied:** The server cannot know whether two identical payloads are a retry of the same business event or two separate events. Only the client knows. This matches the standard used by Stripe, Braintree, and other production APIs.
 
@@ -327,16 +343,19 @@ Where `drift_fingerprint` is computed from the detected drift items — not the 
 
 ### Rate Limiting
 
-**Algorithm:** Token bucket per `source_id`
+**Algorithm:** two **fixed windows** per `source_id`, checked atomically in one Lua script (this replaces the original "token bucket" wording — the plan's own `INCR` + `EXPIREAT` flow *is* a fixed-window counter).
 
 **Limits (configurable via env):**
-- Default: 100 requests / minute per source
-- Burst: 20 requests / 10 seconds per source
+- Default: 100 requests / minute per source (`RATE_LIMIT_PER_MINUTE`)
+- Burst: 20 requests / 10 seconds per source (`RATE_LIMIT_BURST`, `RATE_LIMIT_BURST_WINDOW_S`)
 
 **Flow:**
-1. `INCR ratelimit:{source_id}:{current_minute_window}` with `EXPIREAT` at window boundary
-2. If count > limit → return `429 Too Many Requests` with `Retry-After` header
-3. If under limit → proceed
+1. One Lua script reads `ratelimit:{source_id}:m:{epoch_minute}` and `ratelimit:{source_id}:b:{epoch_10s_bucket}`; the window comes from Redis `TIME`, not the host clock
+2. If either counter is at its limit → return `429 Too Many Requests` with `Retry-After` = seconds until that window ends (the longer one if both are full; at least 1). A rejected request consumes no budget
+3. If both are under their limit → `INCR` both, `EXPIREAT` each at its window boundary, proceed
+4. Redis unreachable → request allowed (fail-open, rate-limited WARNING)
+
+**Why fixed windows, not a token bucket:** one `INCR` per window, no read-modify-write of a (tokens, timestamp) pair, and the keys expire by themselves. The cost is the boundary effect — up to 2× the limit around a window edge — which is acceptable because the queue-depth guard below is the real protection of the system.
 
 **Implementation:** `app/gateway/rate_limiter.py`
 
@@ -345,10 +364,10 @@ Where `drift_fingerprint` is computed from the detected drift items — not the 
 **Goal:** Prevent unbounded queue growth when workers are slower than producers.
 
 **Mechanism:**
-- `queue_depth` is **derived, not counted**: `sum(XLEN(stream) for each worker stream)` (queued) plus `XPENDING` summary counts across the same streams (delivered, un-ACKed). No `INCR`/`DECR` counter exists — a counter drifts on worker crash or lost ACK; stream state cannot.
+- `queue_depth` is **derived, not counted** (Amendment A11): for each worker stream, `XINFO GROUPS` gives the `drift-workers` group's `lag` (entries not yet delivered) and `pending` (delivered, un-ACKed); `queue_depth = Σ (lag + pending)`. `XLEN + XPENDING` (the original A5 formula) counts every delivered-but-not-yet-deleted entry twice. A missing stream or group counts 0; if `lag` is nil the stream falls back to `XLEN`. No `INCR`/`DECR` counter exists — a counter drifts on worker crash or lost ACK; stream state cannot.
 - If `queue_depth > MAX_QUEUE_DEPTH` (configurable, default 500) → return `503 Service Unavailable` with `Retry-After: 30`
 
-**This is the system saying "I am at capacity" — a hard CP-consistent backpressure signal.**
+**This is the system saying "I am at capacity" — a hard CP-consistent backpressure signal.** Redis unreachable → fail-open. In Phase 2 nothing is enqueued yet, so the depth is 0 until Phase 3.
 
 **Implementation:** `app/gateway/backpressure.py`
 
@@ -387,7 +406,7 @@ CRASHED   → (a) DB_UNAVAILABLE on the 3rd attempt, or (b) worker dies and the 
 | `GET /jobs/{job_id}` | | Poll job status, `current_node` and result |
 | `GET /jobs/{job_id}/result` | | Full result once terminal (same `trace_*` serialisation as `/ingest/sync`) |
 | `GET /jobs` | | Paginated job list, filterable by `status` and `target_table` (Phase 6, replica pool — see Layer 9) |
-| `GET /queue/depth` | | Current queue depth, derived from `XLEN` + `XPENDING` across worker streams (ops visibility) |
+| `GET /queue/depth` | | Current queue depth, `lag + pending` across worker streams (A11; ops visibility) |
 
 ### Worker Pool
 
@@ -870,8 +889,8 @@ app/
 ├── gateway/
 │   ├── __init__.py
 │   ├── idempotency.py            ← SHA-256 dedup via Redis
-│   ├── rate_limiter.py           ← Token bucket per source_id via Redis
-│   └── backpressure.py           ← Queue depth guard (XLEN + XPENDING across worker streams), 503 response
+│   ├── rate_limiter.py           ← Fixed-window limiter (per minute + burst) per source_id via Redis
+│   └── backpressure.py           ← Queue depth guard (lag + pending across worker streams), 503 response
 │
 ├── workers/
 │   ├── __init__.py
@@ -972,17 +991,18 @@ Volumes:
 - [x] Update `app/graph/nodes/memory_node.py` — add `DB_UNAVAILABLE` branch (defensive no-op)
 
 ### Phase 2 — Ingestion & Gateway Layer (Week 1–2)
-- [ ] `app/ingestion/source_router.py`
-- [ ] `app/ingestion/adapters/base_adapter.py` — abstract interface
-- [ ] `app/ingestion/adapters/flat_json_adapter.py` — full implementation
-- [ ] `app/ingestion/adapters/nested_json_adapter.py` — stub with interface + docstring
-- [ ] `app/ingestion/adapters/key_value_adapter.py` — stub with interface + docstring
-- [ ] `app/ingestion/schema_normalizer.py`
-- [ ] `app/gateway/idempotency.py`
-- [ ] `app/gateway/rate_limiter.py`
-- [ ] `app/gateway/backpressure.py`
-- [ ] Update `app/main.py` webhook route to use new layers
-- [ ] `POST /ingest` **stays synchronous** (today's response shape) — the 202 flow arrives in Phase 3
+- [x] `app/ingestion/source_router.py`
+- [x] `app/ingestion/adapters/base_adapter.py` — abstract interface
+- [x] `app/ingestion/adapters/flat_json_adapter.py` — full implementation
+- [x] `app/ingestion/adapters/nested_json_adapter.py` — stub with interface + docstring
+- [x] `app/ingestion/adapters/key_value_adapter.py` — stub with interface + docstring
+- [x] `app/ingestion/schema_normalizer.py`
+- [x] `app/gateway/idempotency.py`
+- [x] `app/gateway/rate_limiter.py`
+- [x] `app/gateway/backpressure.py`
+- [x] Update `app/main.py` webhook route to use new layers
+- [x] `POST /ingest` **stays synchronous** (today's response shape) — the 202 flow arrives in Phase 3
+- [x] Settings, `app/queue/streams.py` (stream + group names shared with Phase 3), tests (`test_ingestion.py`, `test_gateway.py`, `test_ingest_route.py`)
 
 ### Phase 3 — Async Worker Queue (Week 2)
 - [ ] `app/workers/graph_worker.py`
@@ -990,7 +1010,7 @@ Volumes:
 - [ ] Separate `worker` compose service (same image) running `worker_manager` with `WORKER_COUNT` asyncio tasks; `app` only enqueues
 - [ ] One Redis stream per worker (`ingestion_jobs:{worker_id}`), each with its own consumer group; enqueue picks the stream by consistent hash
 - [ ] Workers run the graph via `compiled.astream()` and write `current_node` / per-node progress to `job:{id}:progress`
-- [ ] `queue_depth` derived from `XLEN` + `XPENDING` across worker streams (no `INCR`/`DECR` counter); `GET /queue/depth`
+- [ ] `queue_depth` derived as `lag + pending` across worker streams (A11; no `INCR`/`DECR` counter); `GET /queue/depth`
 - [ ] `GET /jobs/{job_id}` (returns `current_node`) and `GET /jobs/{job_id}/result` endpoints
 - [ ] `POST /ingest` → 202 + `job_id`; add `POST /ingest/sync` (today's response shape incl. `trace_*`); worker stores the same `trace_*` serialisation in the job result
 - [ ] `DB_UNAVAILABLE` handling: set job `PENDING`, re-queue after 30s, `CRASHED` after 3 attempts
@@ -1042,7 +1062,7 @@ Volumes:
 | CQRS | Read endpoints on replica, writes on primary | Read/write separation, scalability |
 | Caching (cache-aside) | Redis schema cache with invalidation | Hot path optimization, cache coherence |
 | Idempotency | DDL dedup (drift fingerprint) + client-supplied retry key | Exactly-once semantics, duplicate handling, ETL correctness |
-| Rate limiting | Token bucket per source in Redis | Traffic shaping, producer protection |
+| Rate limiting | Atomic fixed-window limiter (minute + burst) per source in Redis | Traffic shaping, producer protection |
 | Backpressure | Queue depth 503 guard | System health, consumer protection |
 | Circuit breaker | CLOSED/OPEN/HALF_OPEN on LLM/embedding | Cascade failure prevention, fast-fail |
 | Exponential backoff | Transient error retry decorator | Reliability, thundering herd prevention |

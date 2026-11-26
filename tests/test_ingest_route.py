@@ -1,0 +1,577 @@
+"""
+tests/test_ingest_route.py
+──────────────────────────
+Extended-architecture Phase 2: POST /ingest end to end — httpx ASGITransport
+against the real FastAPI app and the real LangGraph graph (flat payloads, so no
+LLM call; the embedding call is patched).
+
+  - the 200 response shape is unchanged (every trace_* key)
+  - X-Source-ID reaches the graph state
+  - every gateway status code (400 / 409 / 422 / 429 / 501 / 503) from the real route
+  - request idempotency: replay, concurrent duplicates, DB_UNAVAILABLE, exceptions
+  - the gateway runs before the per-table FCFS lock
+
+Postgres: etl_test (localhost:5433).  Redis: DB 15 on localhost:6380 (conftest);
+an outage is simulated with an unreachable URL.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from app import cache, main
+from app.cache import get_redis
+from app.config import settings
+from app.graph.nodes import connectivity_guard_node as guard_node_mod
+from app.queue.fcfs import table_lock
+from app.semantic import embeddings
+
+from tests.conftest import MOCK_EMBED_VECTOR
+from tests.test_connectivity_guard import (  # noqa: F401 — live_primary is a fixture
+    _PLAIN_DSN,
+    _bootstrap,
+    _cleanup_table,
+    live_primary,
+)
+from tests.test_gateway import _make_stream, _wait_for_safe_window
+
+# The full 200 body, exactly as it was before Phase 2.
+RESPONSE_KEYS = {
+    "status", "table", "terminal_status", "terminal_reason",
+    "trace_inspector", "trace_semantic", "trace_ddl", "trace_validation",
+    "trace_execution", "trace_healing", "trace_memory",
+}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Fixtures
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class GraphSpy:
+    """Wraps the compiled graph: records every initial state, optionally delays or fails."""
+
+    def __init__(self, real, delay: float = 0.0):
+        self._real = real
+        self.states: list[dict] = []
+        self.delay = delay
+        self.fail_with: BaseException | None = None
+
+    @property
+    def calls(self) -> int:
+        return len(self.states)
+
+    async def ainvoke(self, state, *args, **kwargs):
+        self.states.append(dict(state))
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.fail_with is not None:
+            raise self.fail_with
+        return await self._real.ainvoke(state, *args, **kwargs)
+
+
+@pytest.fixture
+def spy(monkeypatch) -> GraphSpy:
+    s = GraphSpy(main.compiled)
+    monkeypatch.setattr(main, "compiled", s)
+    return s
+
+
+@pytest.fixture
+def fake_embeddings(monkeypatch):
+    monkeypatch.setattr(embeddings, "_embed_gemini", AsyncMock(return_value=MOCK_EMBED_VECTOR))
+
+
+@pytest.fixture
+async def table(live_primary, fake_embeddings):
+    await _bootstrap(live_primary)
+    name = f"rt_{uuid4().hex[:10]}"
+    try:
+        yield name
+    finally:
+        await _cleanup_table(name)
+        await cache.close_redis()
+
+
+@pytest.fixture
+async def client():
+    transport = httpx.ASGITransport(app=main.app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+
+async def _rows(table: str) -> int:
+    import psycopg  # noqa: PLC0415
+    async with await psycopg.AsyncConnection.connect(_PLAIN_DSN, autocommit=True) as conn:
+        cur = await conn.execute(f"SELECT count(*) FROM {table}")
+        return (await cur.fetchone())[0]
+
+
+def _body(table: str, **payload) -> dict:
+    return {"table": table, "payload": payload or {"note": "hello", "qty": 3}}
+
+
+async def _idem_keys() -> list[str]:
+    return sorted(await get_redis().keys("idempotency:req:*"))
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 200 — the response shape is unchanged
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestSuccessShape:
+
+    async def test_200_shape_with_every_trace_key(self, table, client):
+        r = await client.post("/ingest", json=_body(table))
+        assert r.status_code == 200
+        body = r.json()
+        assert set(body) == RESPONSE_KEYS
+        assert body["status"] == "ok"
+        assert body["table"] == table
+        assert body["terminal_status"] == "SUCCESS"
+        assert body["terminal_reason"].startswith("Inserted row id=")
+        # Flat payload on a new table: bootstrap + rule-based DDL, no semantic / healing.
+        assert body["trace_inspector"]["has_drift"] is True
+        assert {i["column_name"] for i in body["trace_inspector"]["drift_items"]} == {"note", "qty"}
+        assert body["trace_semantic"] is None
+        assert sorted(p["column_name"] for p in body["trace_ddl"]) == ["note", "qty"]
+        assert body["trace_validation"]["passed"] is True
+        assert body["trace_execution"]["error"] is None
+        assert body["trace_execution"]["sql"].startswith("INSERT INTO")
+        assert body["trace_healing"] is None
+        assert body["trace_memory"] == {"memory_written": True}
+        assert "Idempotent-Replayed" not in r.headers
+        assert await _rows(table) == 1
+
+    def test_response_model_fields_are_exactly_the_old_ones(self):
+        assert set(main.IngestResponse.model_fields) == RESPONSE_KEYS
+
+    async def test_existing_table_no_drift(self, table, client):
+        await client.post("/ingest", json=_body(table))
+        r = await client.post("/ingest", json=_body(table))
+        body = r.json()
+        assert set(body) == RESPONSE_KEYS
+        assert body["terminal_status"] == "SUCCESS"
+        assert body["trace_inspector"]["has_drift"] is False
+        assert body["trace_ddl"] is None
+        assert await _rows(table) == 2
+
+    async def test_dashboard_request_shape_is_accepted(self, table, client):
+        # dashboard/src/api/client.ts: http.post('/ingest', {table, payload}) with a JSON body.
+        r = await client.post(
+            "/ingest", content=json.dumps(_body(table)),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 200
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# source_id
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestSourceId:
+
+    async def test_header_reaches_graph_state(self, table, client, spy):
+        r = await client.post("/ingest", json=_body(table), headers={"X-Source-ID": "crm-eu"})
+        assert r.status_code == 200
+        assert spy.states[0]["source_id"] == "crm-eu"
+        assert await get_redis().keys("ratelimit:crm-eu:*")
+
+    async def test_body_source_id(self, table, client, spy):
+        r = await client.post("/ingest", json={**_body(table), "source_id": "from-body"})
+        assert r.status_code == 200
+        assert spy.states[0]["source_id"] == "from-body"
+
+    async def test_header_beats_body(self, table, client, spy):
+        r = await client.post(
+            "/ingest", json={**_body(table), "source_id": "from-body"},
+            headers={"X-Source-ID": "from-header"},
+        )
+        assert r.status_code == 200
+        assert spy.states[0]["source_id"] == "from-header"
+
+    async def test_defaults_to_default(self, table, client, spy):
+        await client.post("/ingest", json=_body(table))
+        assert spy.states[0]["source_id"] == "default"
+
+    async def test_initial_state_is_otherwise_unchanged(self, table, client, spy):
+        await client.post("/ingest", json=_body(table))
+        st = spy.states[0]
+        assert st["target_table"] == table
+        assert st["payload"] == {"note": "hello", "qty": 3}
+        assert st["db_reachable"] is False and st["heal_attempts"] == 0
+        assert st["terminal_status"] is None and st["memory_written"] is False
+        assert len(st["job_id"]) == 36
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Status codes from the real route
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _assert_detail_only(r: httpx.Response, status: int) -> dict:
+    assert r.status_code == status, r.text
+    body = r.json()
+    assert set(body) == {"detail"}
+    assert isinstance(body["detail"], str) and body["detail"]
+    return body
+
+
+class TestRejections:
+
+    @pytest.mark.parametrize("raw", ["{", "not json", "", '{"table": }'])
+    async def test_malformed_json_is_400(self, client, spy, raw):
+        r = await client.post("/ingest", content=raw, headers={"Content-Type": "application/json"})
+        _assert_detail_only(r, 400)
+        assert spy.calls == 0
+
+    async def test_malformed_json_is_400_even_with_a_source_header(self, client, spy):
+        r = await client.post("/ingest", content="{oops", headers={"X-Source-ID": "crm"})
+        _assert_detail_only(r, 400)
+
+    @pytest.mark.parametrize("sid", ["", "x" * 65, "has space", "a/b", "naïve"])
+    async def test_invalid_header_source_id_is_400(self, table, client, spy, sid):
+        r = await client.post(
+            "/ingest", json=_body(table), headers={"X-Source-ID": sid.encode("latin-1")}
+        )
+        _assert_detail_only(r, 400)
+        assert "source_id" in r.json()["detail"]
+        assert spy.calls == 0
+
+    @pytest.mark.parametrize("sid", ["", "x" * 65, "a b", 5, ["a"]])
+    async def test_invalid_body_source_id_is_400(self, table, client, spy, sid):
+        r = await client.post("/ingest", json={**_body(table), "source_id": sid})
+        _assert_detail_only(r, 400)
+        assert spy.calls == 0
+
+    @pytest.mark.parametrize(
+        ("body", "needle"),
+        [
+            ({"payload": {"a": 1}}, "'table'"),
+            ({"table": "", "payload": {"a": 1}}, "'table'"),
+            ({"table": "   ", "payload": {"a": 1}}, "'table'"),
+            ({"table": 5, "payload": {"a": 1}}, "'table'"),
+            ({"table": "bad name", "payload": {"a": 1}}, "not safe"),
+            ({"table": "t; DROP TABLE x", "payload": {"a": 1}}, "not safe"),
+            ({"table": "t\n", "payload": {"a": 1}}, "not safe"),
+            ({"table": "t"}, "'payload'"),
+            ({"table": "t", "payload": {}}, "'payload'"),
+            ({"table": "t", "payload": [1, 2]}, "'payload'"),
+            ({"table": "t", "payload": "text"}, "'payload'"),
+            ({"table": "t", "payload": None}, "'payload'"),
+            ({}, "'table'"),
+        ],
+    )
+    async def test_invalid_table_or_payload_is_422(self, client, spy, body, needle):
+        r = await client.post("/ingest", json=body)
+        detail = _assert_detail_only(r, 422)["detail"]
+        assert needle in detail
+        assert spy.calls == 0
+
+    async def test_table_and_payload_messages_are_the_old_ones(self, client):
+        r = await client.post("/ingest", json={"table": "", "payload": {"a": 1}})
+        assert r.json()["detail"] == "Field 'table' must be a non-empty string."
+        r = await client.post("/ingest", json={"table": "t", "payload": {}})
+        assert r.json()["detail"] == "Field 'payload' must be a non-empty object."
+
+    async def test_top_level_array_is_422(self, client):
+        _assert_detail_only(await client.post("/ingest", json=[{"table": "t"}]), 422)
+
+    @pytest.mark.parametrize("adapter", ["nested_json", "key_value"])
+    async def test_unimplemented_adapter_is_501(self, table, client, spy, monkeypatch, adapter):
+        monkeypatch.setattr(settings, "source_adapters", {"stub-src": adapter})
+        r = await client.post("/ingest", json=_body(table), headers={"X-Source-ID": "stub-src"})
+        detail = _assert_detail_only(r, 501)["detail"]
+        assert adapter in detail
+        assert spy.calls == 0
+        # other sources keep working
+        assert (await client.post("/ingest", json=_body(table), headers={"X-Source-ID": "ok"})
+                ).status_code == 200
+
+    async def test_unimplemented_adapter_via_body_source_id(self, table, client, monkeypatch):
+        monkeypatch.setattr(settings, "source_adapters", {"stub-src": "key_value"})
+        r = await client.post("/ingest", json={**_body(table), "source_id": "stub-src"})
+        _assert_detail_only(r, 501)
+
+    async def test_burst_rate_limit_is_429_with_retry_after(self, table, client, spy, monkeypatch):
+        monkeypatch.setattr(settings, "rate_limit_burst", 4)    # (the limiter tests cover 20)
+        await _wait_for_safe_window(10, needed_s=4.0)
+        for _ in range(4):
+            assert (await client.post("/ingest", json=_body(table))).status_code == 200
+        r = await client.post("/ingest", json=_body(table))
+        _assert_detail_only(r, 429)
+        assert 1 <= int(r.headers["Retry-After"]) <= 10
+        assert spy.calls == 4                       # the 5th never reached the graph
+        assert await _rows(table) == 4
+        # another source is unaffected
+        assert (await client.post("/ingest", json=_body(table), headers={"X-Source-ID": "b"})
+                ).status_code == 200
+
+    async def test_invalid_requests_do_not_consume_rate_limit(self, client, monkeypatch):
+        monkeypatch.setattr(settings, "rate_limit_burst", 1)
+        for _ in range(5):
+            assert (await client.post("/ingest", json={"table": "", "payload": {}})).status_code == 422
+        assert await get_redis().keys("ratelimit:*") == []
+
+    async def test_backpressure_is_503_with_retry_after_30(self, table, client, spy, monkeypatch):
+        monkeypatch.setattr(settings, "max_queue_depth", 3)
+        await _make_stream("ingestion_jobs:worker-0", 4)
+        r = await client.post("/ingest", json=_body(table))
+        _assert_detail_only(r, 503)
+        assert r.headers["Retry-After"] == "30"
+        assert spy.calls == 0
+
+    async def test_503_clears_the_idempotency_marker(self, table, client, spy, monkeypatch):
+        monkeypatch.setattr(settings, "max_queue_depth", 3)
+        await _make_stream("ingestion_jobs:worker-0", 4)
+        h = {"X-Idempotency-Key": "k-503"}
+        assert (await client.post("/ingest", json=_body(table), headers=h)).status_code == 503
+        assert await _idem_keys() == []
+        monkeypatch.setattr(settings, "max_queue_depth", 500)   # queue drained
+        r = await client.post("/ingest", json=_body(table), headers=h)
+        assert r.status_code == 200 and "Idempotent-Replayed" not in r.headers
+        assert spy.calls == 1
+
+    @pytest.mark.parametrize("key", ["", "x" * 256, "naïve-key"])
+    async def test_invalid_idempotency_key_is_400(self, table, client, spy, key):
+        r = await client.post(
+            "/ingest", json=_body(table), headers={"X-Idempotency-Key": key.encode("latin-1")}
+        )
+        _assert_detail_only(r, 400)
+        assert "X-Idempotency-Key" in r.json()["detail"]
+        assert spy.calls == 0
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Request idempotency
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestIdempotency:
+
+    async def test_replay_returns_same_body_and_graph_runs_once(self, table, client, spy):
+        h = {"X-Idempotency-Key": "k1"}
+        first = await client.post("/ingest", json=_body(table), headers=h)
+        second = await client.post("/ingest", json=_body(table), headers=h)
+        third = await client.post("/ingest", json=_body(table), headers=h)
+        assert first.status_code == second.status_code == third.status_code == 200
+        assert "Idempotent-Replayed" not in first.headers
+        assert second.headers["Idempotent-Replayed"] == "true"
+        assert third.headers["Idempotent-Replayed"] == "true"
+        assert second.json() == first.json() == third.json()
+        assert set(second.json()) == RESPONSE_KEYS
+        assert spy.calls == 1
+        assert await _rows(table) == 1                 # inserted once
+
+    async def test_without_a_key_nothing_is_deduplicated(self, table, client, spy):
+        await client.post("/ingest", json=_body(table))
+        await client.post("/ingest", json=_body(table))
+        assert spy.calls == 2 and await _rows(table) == 2
+        assert await _idem_keys() == []
+
+    async def test_stored_under_a_source_scoped_key(self, table, client):
+        await client.post("/ingest", json=_body(table),
+                          headers={"X-Idempotency-Key": "k1", "X-Source-ID": "crm"})
+        assert await _idem_keys() == ["idempotency:req:crm:k1"]
+
+    async def test_same_key_different_body_is_422(self, table, client, spy):
+        h = {"X-Idempotency-Key": "k1"}
+        assert (await client.post("/ingest", json=_body(table, a=1), headers=h)).status_code == 200
+        r = await client.post("/ingest", json=_body(table, a=2), headers=h)
+        _assert_detail_only(r, 422)
+        assert "different request" in r.json()["detail"]
+        r = await client.post("/ingest", json=_body(table + "x", a=1), headers=h)   # other table
+        assert r.status_code == 422
+        assert spy.calls == 1
+
+    async def test_key_is_scoped_by_source(self, table, client, spy):
+        h = {"X-Idempotency-Key": "shared"}
+        a = await client.post("/ingest", json=_body(table), headers={**h, "X-Source-ID": "a"})
+        b = await client.post("/ingest", json=_body(table), headers={**h, "X-Source-ID": "b"})
+        assert a.status_code == b.status_code == 200
+        assert "Idempotent-Replayed" not in b.headers
+        assert spy.calls == 2 and await _rows(table) == 2
+
+    async def test_concurrent_duplicates_one_runs_the_other_gets_409(self, table, client, spy):
+        spy.delay = 0.4                    # keep the first request in flight
+        h = {"X-Idempotency-Key": "k-conc"}
+        r1, r2 = await asyncio.gather(
+            client.post("/ingest", json=_body(table), headers=h),
+            client.post("/ingest", json=_body(table), headers=h),
+        )
+        codes = sorted([r1.status_code, r2.status_code])
+        assert codes == [200, 409]
+        loser = r1 if r1.status_code == 409 else r2
+        _assert_detail_only(loser, 409)
+        assert loser.headers["Retry-After"] == "1"
+        assert spy.calls == 1
+        # afterwards the same key replays
+        r3 = await client.post("/ingest", json=_body(table), headers=h)
+        assert r3.status_code == 200 and r3.headers["Idempotent-Replayed"] == "true"
+        assert spy.calls == 1 and await _rows(table) == 1
+
+    async def test_db_unavailable_is_not_stored_and_retry_runs_again(
+        self, table, client, spy, monkeypatch,
+    ):
+        guard = AsyncMock(side_effect=[False, True, True])
+        monkeypatch.setattr(guard_node_mod, "check_primary", guard)
+        h = {"X-Idempotency-Key": "k-down"}
+        first = await client.post("/ingest", json=_body(table), headers=h)
+        assert first.status_code == 200
+        assert first.json()["terminal_status"] == "DB_UNAVAILABLE"
+        assert set(first.json()) == RESPONSE_KEYS
+        assert await _idem_keys() == []              # marker cleared, nothing stored
+        second = await client.post("/ingest", json=_body(table), headers=h)
+        assert second.status_code == 200
+        assert "Idempotent-Replayed" not in second.headers
+        assert second.json()["terminal_status"] == "SUCCESS"
+        assert spy.calls == 2                        # the graph ran again
+        assert await _rows(table) == 1
+        third = await client.post("/ingest", json=_body(table), headers=h)   # now it is stored
+        assert third.headers["Idempotent-Replayed"] == "true"
+        assert spy.calls == 2
+
+    async def test_other_terminal_statuses_are_stored(self, table, client, spy, monkeypatch):
+        """DLQ / PENDING_REVIEW are final outcomes of this payload: replayed, not re-run."""
+        from app.graph.nodes import ddl_node as ddl_node_mod  # noqa: PLC0415
+        from app.agent.rule_engine import DDLProposal  # noqa: PLC0415
+        bad = DDLProposal(
+            ddl_statement=f"DROP TABLE {table}", drift_type_label="ADDITIVE_SCALAR",
+            llm_generated=False, requires_human_review=False, rag_context_used=[],
+            column_name="note", target_table=table,
+        )
+        monkeypatch.setattr(ddl_node_mod, "generate_rule_based_ddl", lambda t, i, o: bad)
+        h = {"X-Idempotency-Key": "k-pr"}
+        first = await client.post("/ingest", json=_body(table), headers=h)
+        assert first.json()["terminal_status"] == "PENDING_REVIEW"
+        second = await client.post("/ingest", json=_body(table), headers=h)
+        assert second.headers["Idempotent-Replayed"] == "true"
+        assert second.json() == first.json()
+        assert spy.calls == 1
+
+    async def test_exception_clears_the_marker(self, table, client, spy):
+        spy.fail_with = RuntimeError("graph blew up")
+        h = {"X-Idempotency-Key": "k-boom"}
+        r = await client.post("/ingest", json=_body(table), headers=h)
+        assert r.status_code == 500
+        assert await _idem_keys() == []
+        spy.fail_with = None
+        r = await client.post("/ingest", json=_body(table), headers=h)   # retry runs, no 409
+        assert r.status_code == 200 and "Idempotent-Replayed" not in r.headers
+        assert spy.calls == 2 and await _rows(table) == 1
+
+    async def test_cancelled_request_clears_the_marker(self, table, client, spy):
+        spy.delay = 5.0
+        task = asyncio.ensure_future(
+            client.post("/ingest", json=_body(table), headers={"X-Idempotency-Key": "k-cancel"})
+        )
+        for _ in range(100):                  # wait until the marker exists
+            await asyncio.sleep(0.02)
+            if await _idem_keys():
+                break
+        assert await _idem_keys() == ["idempotency:req:default:k-cancel"]
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(50):
+            await asyncio.sleep(0.02)
+            if not await _idem_keys():
+                break
+        assert await _idem_keys() == []
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Ordering — gateway before the FCFS lock — and fail-open
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestPipelineOrder:
+
+    async def test_gateway_rejections_never_wait_for_the_table_lock(
+        self, table, client, spy, monkeypatch,
+    ):
+        async with table_lock(table):                       # FCFS lock held by someone else
+            # 422, 400, 501 (normalize)
+            r = await asyncio.wait_for(client.post("/ingest", json={"table": table}), 2)
+            assert r.status_code == 422
+            r = await asyncio.wait_for(client.post("/ingest", content="{"), 2)
+            assert r.status_code == 400
+            monkeypatch.setattr(settings, "source_adapters", {"s": "key_value"})
+            r = await asyncio.wait_for(
+                client.post("/ingest", json=_body(table), headers={"X-Source-ID": "s"}), 2)
+            assert r.status_code == 501
+            # 429 (rate limit)
+            monkeypatch.setattr(settings, "rate_limit_burst", 0)
+            r = await asyncio.wait_for(client.post("/ingest", json=_body(table)), 2)
+            assert r.status_code == 429
+            monkeypatch.setattr(settings, "rate_limit_burst", 20)
+            # 503 (backpressure)
+            monkeypatch.setattr(settings, "max_queue_depth", 1)
+            await _make_stream("ingestion_jobs:worker-0", 3)
+            r = await asyncio.wait_for(client.post("/ingest", json=_body(table)), 2)
+            assert r.status_code == 503
+            monkeypatch.setattr(settings, "max_queue_depth", 500)
+        assert spy.calls == 0
+
+    async def test_409_and_replay_never_wait_for_the_table_lock(self, table, client, spy):
+        h = {"X-Idempotency-Key": "k-lock"}
+        done = await client.post("/ingest", json=_body(table), headers=h)      # stored
+        assert done.status_code == 200
+        async with table_lock(table):
+            # a replay is answered while the lock is held
+            r = await asyncio.wait_for(client.post("/ingest", json=_body(table), headers=h), 2)
+            assert r.status_code == 200 and r.headers["Idempotent-Replayed"] == "true"
+            # a new request queues behind the lock *after* claiming its key → duplicate gets 409
+            h2 = {"X-Idempotency-Key": "k-lock-2"}
+            blocked = asyncio.ensure_future(client.post("/ingest", json=_body(table), headers=h2))
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                if "idempotency:req:default:k-lock-2" in await _idem_keys():
+                    break
+            dup = await asyncio.wait_for(client.post("/ingest", json=_body(table), headers=h2), 2)
+            assert dup.status_code == 409
+            assert not blocked.done()
+        r = await asyncio.wait_for(blocked, 30)
+        assert r.status_code == 200
+
+    async def test_everything_fails_open_without_redis(self, table, client, spy, monkeypatch):
+        monkeypatch.setattr(settings, "redis_url", "redis://localhost:1/0")
+        cache._client = None
+        h = {"X-Idempotency-Key": "k-nored"}
+        for _ in range(2):
+            r = await client.post("/ingest", json=_body(table), headers=h)
+            assert r.status_code == 200
+            assert "Idempotent-Replayed" not in r.headers
+            assert set(r.json()) == RESPONSE_KEYS
+        assert spy.calls == 2                       # no dedup without Redis
+        assert await _rows(table) == 2
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# OpenAPI
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestOpenAPI:
+
+    async def test_ingest_documents_headers_and_every_status_code(self, client):
+        schema = (await client.get("/openapi.json")).json()
+        op = schema["paths"]["/ingest"]["post"]
+        params = {p["name"]: p for p in op["parameters"]}
+        assert {"X-Source-ID", "X-Idempotency-Key"} <= set(params)
+        assert all(p["in"] == "header" and p["required"] is False for p in params.values())
+        assert all(p.get("description") for p in params.values())
+        assert {"200", "400", "409", "422", "429", "501", "503"} <= set(op["responses"])
+        for code in ("409", "429", "503"):
+            assert "Retry-After" in op["responses"][code]["headers"]
+        assert "Idempotent-Replayed" in op["responses"]["200"]["headers"]
+        body_schema = op["requestBody"]["content"]["application/json"]["schema"]
+        assert {"table", "payload"} <= set(body_schema["properties"])
+        assert "X-Idempotency-Key" in op["description"]
+
+    async def test_health_and_dashboard_routes_unchanged(self, client):
+        assert (await client.get("/health")).json() == {"status": "ok"}
+        schema = (await client.get("/openapi.json")).json()
+        assert "/health" in schema["paths"]
+        assert any(p.startswith("/dashboard/") for p in schema["paths"])
