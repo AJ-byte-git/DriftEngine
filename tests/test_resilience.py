@@ -765,7 +765,9 @@ class TestLLMWiring:
         item = item_factory()
         result = await ddl_node_mod.ddl_node(_ddl_state("res_ddl_t", item))
         assert result["terminal_status"] == "DLQ"
-        assert result["terminal_reason"].startswith("LLM_CIRCUIT_OPEN")
+        # No database in this unit test, so the DLQ row cannot be written (H1):
+        # that is surfaced in terminal_reason instead of being lost silently.
+        assert result["terminal_reason"].startswith("DLQ_WRITE_FAILED: LLM_CIRCUIT_OPEN")
         assert item.column_name in result["terminal_reason"]
         assert result["ddl_proposal"] is None
         groq.assert_not_awaited()
@@ -778,7 +780,8 @@ class TestLLMWiring:
         monkeypatch.setattr(llm_agent, "_call_gemini", AsyncMock(side_effect=RuntimeError("m")))
         result = await ddl_node_mod.ddl_node(_ddl_state("res_ddl_t", _nested_item()))
         assert result["terminal_status"] == "DLQ"
-        assert result["terminal_reason"].startswith("LLM unavailable for meta")
+        # No database here: the DLQ write failure is surfaced (H1); the old reason is kept.
+        assert result["terminal_reason"].startswith("DLQ_WRITE_FAILED: LLM unavailable for meta")
 
     def test_rule_engine_and_llm_agent_stay_separate(self):
         import ast  # noqa: PLC0415

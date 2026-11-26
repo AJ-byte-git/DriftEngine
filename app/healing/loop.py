@@ -27,16 +27,26 @@ Rules:
   - retry_count in DLQ record = actual heal_attempts, not max_retries.
   - rag_context_used in DLQ record = RAG examples retrieved during healing.
   - Only this module writes to dlq_ingestion_failures.
+  - A DLQ row is never silently lost (H1).  Each INSERT attempt runs in a
+    savepoint (execute_insert), so a failed attempt does not abort the
+    connection; write_dlq itself writes inside a savepoint and, if the
+    connection is nevertheless already in a failed transaction, writes on a
+    fresh pool connection.  If the write still fails: CRITICAL log (table,
+    reason, payload hash) and terminal_reason starts with "DLQ_WRITE_FAILED:".
+    write_dlq never raises into the graph and is never retried (decision 25).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 
 from psycopg import AsyncConnection
+from psycopg.pq import TransactionStatus
 
 from app.config import settings
+from app.db.connection import get_connection
 from app.execution.insert_builder import InsertStatement, build_insert
 from app.execution.query_runner import InsertExecutionError, execute_insert
 from app.inspector.catalog import get_columns
@@ -53,6 +63,34 @@ _DLQ_BYPASS_CODES = frozenset({"23505", "23503"})
 
 # ── DLQ write ─────────────────────────────────────────────────────────────────
 
+# terminal_reason prefix when the DLQ row itself could not be written.
+# terminal_status stays "DLQ" so every router still handles the run.
+DLQ_WRITE_FAILED_PREFIX = "DLQ_WRITE_FAILED: "
+
+_DLQ_INSERT_SQL = """
+    INSERT INTO dlq_ingestion_failures
+        (target_table, raw_payload, failure_reason,
+         pg_error_message, pg_traceback, retry_count,
+         last_attempted_sql, rag_context_used)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+
+def dlq_terminal_reason(reason: str, written: bool) -> str:
+    """Return *reason*, prefixed with ``DLQ_WRITE_FAILED:`` if the DLQ row was not written."""
+    return reason if written else f"{DLQ_WRITE_FAILED_PREFIX}{reason}"
+
+
+def _payload_hash(payload: dict) -> str:
+    """SHA-256 of the payload, for logs that must never carry payload values."""
+    try:
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, default=str).encode()
+        ).hexdigest()
+    except Exception:  # noqa: BLE001 — the hash is only a log aid
+        return "unhashable"
+
+
 async def write_dlq(
     target_table: str,
     payload: dict,
@@ -63,7 +101,7 @@ async def write_dlq(
     last_attempted_sql: str | None,
     rag_context_used: list[dict],
     conn: AsyncConnection,
-) -> None:
+) -> bool:
     """Write a failed record to dlq_ingestion_failures.
 
     Called from this module and from ddl_node's DDL-level dead letter
@@ -82,33 +120,54 @@ async def write_dlq(
         last_attempted_sql: Last INSERT SQL tried.
         rag_context_used:  RAG examples retrieved during healing.
         conn:              Open psycopg3 AsyncConnection.
+
+    Returns:
+        True if the row was written.  False if it could not be (CRITICAL is
+        logged); callers then mark terminal_reason via dlq_terminal_reason().
+        Never raises, and is never retried (a write — decision 25).
+
+    Connection handling (H1): the INSERT runs in a savepoint, so a failure
+    here cannot poison the caller's transaction.  If *conn* is already in a
+    failed transaction (a caller ran a failing statement without a savepoint),
+    no statement can run on it, so the row is written on a fresh pool
+    connection in its own transaction instead.
     """
     try:
-        await conn.execute(
-            """
-            INSERT INTO dlq_ingestion_failures
-                (target_table, raw_payload, failure_reason,
-                 pg_error_message, pg_traceback, retry_count,
-                 last_attempted_sql, rag_context_used)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                target_table,
-                json.dumps(payload),
-                failure_reason,
-                pg_error_message,
-                pg_traceback,
-                retry_count,
-                last_attempted_sql,
-                json.dumps(rag_context_used) if rag_context_used else None,
-            ),
+        params = (
+            target_table,
+            json.dumps(payload),
+            failure_reason,
+            pg_error_message,
+            pg_traceback,
+            retry_count,
+            last_attempted_sql,
+            json.dumps(rag_context_used) if rag_context_used else None,
         )
+        if conn.info.transaction_status == TransactionStatus.INERROR:
+            logger.warning(
+                "write_dlq: connection is in a failed transaction — writing the "
+                "DLQ row for table=%s on a fresh connection", target_table,
+            )
+            async with get_connection() as fresh:
+                await fresh.execute(_DLQ_INSERT_SQL, params)
+        else:
+            async with conn.transaction():
+                await conn.execute(_DLQ_INSERT_SQL, params)
         logger.info(
             "write_dlq: wrote DLQ record for table=%s reason=%s retries=%d",
             target_table, failure_reason, retry_count,
         )
-    except Exception as exc:
-        logger.error("write_dlq: failed to write DLQ record: %s", exc)
+        return True
+    except Exception as exc:  # noqa: BLE001 — must never raise into the graph
+        # Never log payload values (nor the driver message, which can echo them):
+        # table, reason, a payload hash, and the error class / SQLSTATE only.
+        logger.critical(
+            "write_dlq: DLQ WRITE FAILED — payload NOT recorded: table=%s reason=%s "
+            "payload_sha256=%s error=%s sqlstate=%s",
+            target_table, failure_reason, _payload_hash(payload),
+            type(exc).__name__, getattr(exc, "sqlstate", None),
+        )
+        return False
 
 
 # ── DLQ bypass check ──────────────────────────────────────────────────────────
@@ -250,7 +309,7 @@ async def run_healing_loop(
         logger.error("run_healing_loop: LLM failed — %s", exc)
         heal_attempts += 1
         if heal_attempts >= max_retries:
-            await write_dlq(
+            written = await write_dlq(
                 target_table=target_table,
                 payload=payload,
                 failure_reason="MAX_RETRIES_EXCEEDED",
@@ -265,7 +324,9 @@ async def run_healing_loop(
                 "heal_attempts": heal_attempts,
                 "last_heal_sql": failed_sql,
                 "terminal_status": "DLQ",
-                "terminal_reason": f"LLM unavailable after {heal_attempts} attempts",
+                "terminal_reason": dlq_terminal_reason(
+                    f"LLM unavailable after {heal_attempts} attempts", written
+                ),
             }
         return {
             "heal_attempts": heal_attempts,
@@ -336,7 +397,7 @@ async def run_healing_loop(
 
     # ── Step 7: Check exhaustion ──────────────────────────────────────────────
     if heal_attempts >= max_retries:
-        await write_dlq(
+        written = await write_dlq(
             target_table=target_table,
             payload=payload,
             failure_reason="MAX_RETRIES_EXCEEDED",
@@ -351,7 +412,9 @@ async def run_healing_loop(
             "heal_attempts": heal_attempts,
             "last_heal_sql": rewritten_sql,
             "terminal_status": "DLQ",
-            "terminal_reason": f"Max retries ({max_retries}) exhausted",
+            "terminal_reason": dlq_terminal_reason(
+                f"Max retries ({max_retries}) exhausted", written
+            ),
         }
 
     return {
@@ -444,7 +507,7 @@ async def bypass_to_dlq(
     """
     last_sql = getattr(execution_error, "last_sql", None)
 
-    await write_dlq(
+    written = await write_dlq(
         target_table=target_table,
         payload=payload,
         failure_reason=failure_reason,
@@ -460,5 +523,5 @@ async def bypass_to_dlq(
         "heal_attempts": heal_attempts,
         "last_heal_sql": last_sql,
         "terminal_status": "DLQ",
-        "terminal_reason": f"DLQ bypass: {failure_reason}",
+        "terminal_reason": dlq_terminal_reason(f"DLQ bypass: {failure_reason}", written),
     }
