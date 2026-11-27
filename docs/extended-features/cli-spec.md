@@ -397,7 +397,7 @@ driftengine system health [--json]
   Circuit breakers:
     groq             CLOSED
     gemini_llm       CLOSED
-    gemini_embed     CLOSED
+    gemini_embedding CLOSED
 ```
 
 Redis / circuit breaker rows show `– not configured` if Redis unavailable.
@@ -428,7 +428,7 @@ driftengine system circuit-breakers [--json]
 ```
 
 Queries Redis `circuit:{provider}:state` keys for `groq`, `gemini_llm`,
-`gemini_embed`. Shows "not configured" if Redis absent.
+`gemini_embedding`. Shows "not configured" if Redis absent.
 
 ```
   Circuit Breakers
@@ -437,7 +437,7 @@ Queries Redis `circuit:{provider}:state` keys for `groq`, `gemini_llm`,
   ──────────────────────────────────────────────────
   groq              CLOSED      0          60s
   gemini_llm        OPEN        5          60s    ← red
-  gemini_embed      HALF_OPEN   1          60s    ← amber
+  gemini_embedding  HALF_OPEN   1          60s    ← amber
 ```
 
 ---

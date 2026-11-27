@@ -7,6 +7,7 @@ Never use print() directly.
 """
 import json
 import sys
+from datetime import date, datetime
 from typing import Any
 
 from rich.console import Console
@@ -32,10 +33,23 @@ err_console = Console(stderr=True, style="bold red")
 # Module-level quiet flag — set by commands that receive --quiet
 _quiet: bool = False
 
+# Module-level JSON-errors flag — set by commands that receive --json. While
+# set, print_error() writes {"error": "..."} to stderr instead of styled text.
+_json_errors: bool = False
+
 
 def set_quiet(value: bool) -> None:
     global _quiet
     _quiet = value
+
+
+def is_quiet() -> bool:
+    return _quiet
+
+
+def set_json_errors(value: bool) -> None:
+    global _json_errors
+    _json_errors = value
 
 
 def cprint(*args, **kwargs) -> None:
@@ -44,18 +58,33 @@ def cprint(*args, **kwargs) -> None:
         console.print(*args, **kwargs)
 
 
+def _json_default(value: Any) -> str:
+    """Datetimes as ISO-8601; anything else non-serialisable (Decimal, UUID…) as str."""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
+
+
 def print_json(data: Any) -> None:
     """Write data as JSON to stdout (no rich formatting, no color).
 
     Uses sys.stdout.write rather than print() — the CLI never calls print().
     """
-    sys.stdout.write(json.dumps(data, indent=2, default=str) + "\n")
+    sys.stdout.write(json.dumps(data, indent=2, default=_json_default) + "\n")
     sys.stdout.flush()
 
 
 def print_error(message: str, exit_code: int = 1) -> None:
-    """Print formatted error to stderr and exit."""
-    err_console.print(f"\n  Error: {message}\n")
+    """Print the error to stderr and exit.
+
+    Styled text normally; with --json (``set_json_errors(True)``) a single
+    ``{"error": "<message>"}`` object, as cli-spec.md §6 requires.
+    """
+    if _json_errors:
+        sys.stderr.write(json.dumps({"error": message}) + "\n")
+        sys.stderr.flush()
+    else:
+        err_console.print(f"\n  Error: {message}\n")
     sys.exit(exit_code)
 
 
