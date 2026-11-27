@@ -285,7 +285,9 @@
       "source": "conn-guard",
       "target": "redis-stream",
       "colorToken": "error",
-      "label": "DB_UNAVAILABLE → re-queue"
+      "label": "DB_UNAVAILABLE → re-queue",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-bottom"
     },
     {
       "source": "inspector",
@@ -297,7 +299,9 @@
       "source": "inspector",
       "target": "ddl",
       "colorToken": "payload",
-      "label": "NEW_SCALAR / TYPE_WIDENING"
+      "label": "NEW_SCALAR / TYPE_WIDENING",
+      "sourceHandle": "s-top",
+      "targetHandle": "t-bottom"
     },
     {
       "source": "inspector",
@@ -321,7 +325,9 @@
       "source": "ddl",
       "target": "memory",
       "colorToken": "error",
-      "label": "DLQ / PENDING_REVIEW"
+      "label": "DLQ / PENDING_REVIEW",
+      "sourceHandle": "s-top",
+      "targetHandle": "t-top"
     },
     {
       "source": "validation",
@@ -333,7 +339,9 @@
       "source": "validation",
       "target": "memory",
       "colorToken": "ddl",
-      "label": "passed: false"
+      "label": "passed: false",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "execution",
@@ -357,13 +365,17 @@
       "source": "memory",
       "target": "pg-primary",
       "colorToken": "storage",
-      "label": "pgvector write"
+      "label": "pgvector write",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "execution",
       "target": "pg-primary",
       "colorToken": "storage",
-      "label": "DDL + INSERT"
+      "label": "DDL + INSERT",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "pg-primary",
@@ -375,85 +387,113 @@
       "source": "execution",
       "target": "redis-store",
       "colorToken": "storage",
-      "label": "cache invalidate"
+      "label": "cache invalidate",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "inspector",
       "target": "redis-store",
       "colorToken": "storage",
-      "label": "cache write"
+      "label": "cache write",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "semantic",
       "target": "redis-store",
       "colorToken": "storage",
-      "label": "schema cache read"
+      "label": "schema cache read",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "backpressure",
       "target": "redis-store",
       "colorToken": "queue",
-      "label": "queue_depth"
+      "label": "queue_depth",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "rate-limiter",
       "target": "redis-store",
       "colorToken": "queue",
-      "label": "window counters"
+      "label": "window counters",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "idempotency",
       "target": "redis-store",
       "colorToken": "queue",
-      "label": "dedup keys"
+      "label": "dedup keys",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "conn-guard",
       "target": "otel",
       "colorToken": "observability",
-      "label": "span"
+      "label": "span",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "inspector",
       "target": "otel",
       "colorToken": "observability",
-      "label": "span"
+      "label": "span",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "semantic",
       "target": "otel",
       "colorToken": "observability",
-      "label": "span"
+      "label": "span",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "ddl",
       "target": "otel",
       "colorToken": "observability",
-      "label": "span"
+      "label": "span",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "validation",
       "target": "otel",
       "colorToken": "observability",
-      "label": "span"
+      "label": "span",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "execution",
       "target": "otel",
       "colorToken": "observability",
-      "label": "span"
+      "label": "span",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "healing",
       "target": "otel",
       "colorToken": "observability",
-      "label": "span"
+      "label": "span",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "memory",
       "target": "otel",
       "colorToken": "observability",
-      "label": "span"
+      "label": "span",
+      "sourceHandle": "s-bottom",
+      "targetHandle": "t-top"
     },
     {
       "source": "otel",

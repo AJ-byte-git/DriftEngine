@@ -14,7 +14,13 @@
 // commented constants at the top of the script. Never import dagre from src/.
 
 import type { Edge, Node } from '@xyflow/react'
-import type { CanvasNodeData, FlowEdgeData, NodeLayer } from '../types'
+import type {
+  CanvasNodeData,
+  FlowEdgeData,
+  NodeLayer,
+  SourceHandleId,
+  TargetHandleId,
+} from '../types'
 import graph from './pipeline-graph.json'
 
 export const NODE_POSITIONS: Record<string, { x: number; y: number }> = {
@@ -78,6 +84,18 @@ const EDGE_COLORS: Record<string, string> = {
   observability: 'var(--c-edge-observability)',
 }
 
+function isSourceHandle(value: string): value is SourceHandleId {
+  return value === 's-top' || value === 's-bottom'
+}
+
+function isTargetHandle(value: string): value is TargetHandleId {
+  return value === 't-top' || value === 't-bottom'
+}
+
+/** Node size in px — the NodeCard contract (agent doc §4.2). */
+const NODE_WIDTH = 180
+const NODE_HEIGHT = 72
+
 export const PIPELINE_NODES: Node<CanvasNodeData>[] = graph.nodes.map((n) => {
   if (!isNodeLayer(n.layer)) throw new Error(`pipeline-graph.json: bad layer "${n.layer}" on ${n.id}`)
   if (!isNodeType(n.type)) throw new Error(`pipeline-graph.json: bad type "${n.type}" on ${n.id}`)
@@ -87,6 +105,10 @@ export const PIPELINE_NODES: Node<CanvasNodeData>[] = graph.nodes.map((n) => {
     id: n.id,
     type: n.type,
     position,
+    // The canvas is controlled and never reports measurements back, so the
+    // MiniMap needs the (fixed, §4.2) node size up front to draw the nodes.
+    initialWidth: NODE_WIDTH,
+    initialHeight: NODE_HEIGHT,
     data: {
       label: n.label,
       sublabel: n.sublabel,
@@ -100,10 +122,21 @@ export const PIPELINE_EDGES: Edge<FlowEdgeData>[] = graph.edges.map((e) => {
   const color = EDGE_COLORS[e.colorToken]
   if (!color) throw new Error(`pipeline-graph.json: bad colour token "${e.colorToken}" on ${e.source}→${e.target}`)
   const label = 'label' in e ? e.label : undefined
+  // Optional handle ids: absent = the default Right → Left handles.
+  const sourceHandle = 'sourceHandle' in e ? e.sourceHandle : undefined
+  const targetHandle = 'targetHandle' in e ? e.targetHandle : undefined
+  if (sourceHandle !== undefined && !isSourceHandle(sourceHandle)) {
+    throw new Error(`pipeline-graph.json: bad sourceHandle "${sourceHandle}" on ${e.source}→${e.target}`)
+  }
+  if (targetHandle !== undefined && !isTargetHandle(targetHandle)) {
+    throw new Error(`pipeline-graph.json: bad targetHandle "${targetHandle}" on ${e.source}→${e.target}`)
+  }
   return {
     id: `${e.source}__${e.target}`,
     source: e.source,
     target: e.target,
+    ...(sourceHandle ? { sourceHandle } : {}),
+    ...(targetHandle ? { targetHandle } : {}),
     type: 'flowEdge',
     data: { color, colorToken: e.colorToken, ...(label ? { label } : {}) },
   }
