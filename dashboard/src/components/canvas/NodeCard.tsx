@@ -22,7 +22,7 @@ const STATE_STYLES: Record<NodeVisualState, StateStyle> = {
     sublabel: 'text-[var(--c-text-primary)]',
   },
   visited: {
-    box: 'bg-[var(--c-bg-node-visited)] border border-[var(--c-border-node)]/50',
+    box: 'bg-[var(--c-bg-node-visited)] border border-[color:color-mix(in_srgb,var(--c-border-node)_50%,transparent)]',
     label: 'text-[var(--c-text-disabled)]',
     sublabel: 'text-[var(--c-text-disabled)]',
   },
