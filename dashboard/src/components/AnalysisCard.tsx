@@ -50,7 +50,7 @@ export default function AnalysisCard({ analysis, initialFull }: AnalysisCardProp
   }
 
   return (
-    <div className="rounded-xl bg-gray-900 border border-gray-800 overflow-hidden">
+    <div className="rounded-[10px] bg-[var(--c-bg-surface)] border border-[var(--c-border)] overflow-hidden">
       {/* Card header */}
       <div className="px-5 py-4 space-y-3">
         {/* Meta row */}

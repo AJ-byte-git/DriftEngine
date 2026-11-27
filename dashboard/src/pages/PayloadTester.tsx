@@ -340,11 +340,11 @@ export default function PayloadTester() {
         <h1 className="text-2xl font-bold text-white">Payload Tester</h1>
 
         {/* ── Example library ── */}
-        <div className="rounded-xl border border-gray-800 overflow-hidden">
+        <div className="rounded-[10px] border border-[var(--c-border)] overflow-hidden">
           <button
             onClick={() => setExamplesOpen((o) => !o)}
-            className="w-full flex items-center justify-between px-4 py-3 bg-gray-900
-                       hover:bg-gray-800 transition-colors text-sm font-medium text-gray-300"
+            className="w-full flex items-center justify-between px-4 py-3 bg-[var(--c-bg-surface)]
+                       hover:bg-[var(--c-bg-elevated)] transition-colors text-sm font-medium text-gray-300"
           >
             <span className="flex items-center gap-2">
               <BookOpen size={14} className="text-indigo-400" />
@@ -361,7 +361,7 @@ export default function PayloadTester() {
           </button>
 
           {examplesOpen && (
-            <div className="bg-gray-900/60 border-t border-gray-800">
+            <div className="bg-[color-mix(in_srgb,var(--c-bg-surface)_60%,transparent)] border-t border-[var(--c-border)]">
               {/* Category tabs */}
               <div className="flex gap-1 px-4 pt-3 pb-2">
                 {CATEGORIES.map((cat) => (
@@ -371,8 +371,8 @@ export default function PayloadTester() {
                     className={[
                       'rounded-md px-3 py-1 text-xs font-medium transition-colors',
                       activeCategory === cat
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-gray-500 hover:text-gray-300 hover:bg-gray-800',
+                        ? 'bg-[var(--c-accent)] text-white'
+                        : 'text-gray-500 hover:text-gray-300 hover:bg-[var(--c-bg-elevated)]',
                     ].join(' ')}
                   >
                     {cat}
@@ -386,7 +386,7 @@ export default function PayloadTester() {
                   <li key={ex.label}>
                     <button
                       onClick={() => loadExample(ex)}
-                      className="w-full text-left rounded-lg px-3 py-2.5 hover:bg-gray-800
+                      className="w-full text-left rounded-lg px-3 py-2.5 hover:bg-[var(--c-bg-elevated)]
                                  transition-colors group"
                     >
                       <div className="flex items-center gap-2">
@@ -503,8 +503,8 @@ export default function PayloadTester() {
         <button
           onClick={() => void handleSend()}
           disabled={!parsed || sending}
-          className="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm
-                     font-semibold text-white hover:bg-indigo-500 transition-colors
+          className="flex items-center gap-2 rounded-lg bg-[var(--c-accent)] px-5 py-2.5 text-sm
+                     font-semibold text-white hover:bg-[var(--c-accent-hover)] transition-colors
                      disabled:opacity-40 disabled:cursor-not-allowed"
         >
           {sending
@@ -536,7 +536,7 @@ export default function PayloadTester() {
         )}
 
         {sendError && (
-          <div className="rounded-xl bg-red-950/30 border border-red-800 px-5 py-4">
+          <div className="rounded-[10px] bg-red-950/30 border border-red-800 px-5 py-4">
             <p className="text-sm font-medium text-red-400 mb-1">Request Failed</p>
             <p className="text-xs text-red-300/70 font-mono">{sendError}</p>
           </div>
@@ -560,7 +560,7 @@ export default function PayloadTester() {
 
             {/* ── DLQ block ── */}
             {result.terminal_status === 'DLQ' && (
-              <div className="rounded-xl bg-red-950/20 border border-red-900 px-5 py-4 space-y-1">
+              <div className="rounded-[10px] bg-red-950/20 border border-red-900 px-5 py-4 space-y-1">
                 <p className="text-xs font-semibold uppercase tracking-widest text-red-500">
                   Dead-Letter Queue
                 </p>
@@ -572,7 +572,7 @@ export default function PayloadTester() {
             )}
 
             {/* ── Execution Trace ── */}
-            <div className="rounded-xl border border-gray-800 bg-gray-900/40 px-5 py-5">
+            <div className="rounded-[10px] border border-[var(--c-border)] bg-[color-mix(in_srgb,var(--c-bg-surface)_40%,transparent)] px-5 py-5">
               <ExecutionTrace result={result} />
             </div>
 
