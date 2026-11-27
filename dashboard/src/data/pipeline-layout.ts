@@ -8,41 +8,41 @@
 // re-wiring nodes (dagre is a devDependency and is used only by the script):
 //
 //   cd dashboard
-//   node scripts/compute-layout.mjs      # prints the new NODE_POSITIONS literal
+//   node scripts/compute-layout.mjs --write   # rewrites the literal below
 //
-// then paste the printed literal over the constant below. Never import dagre
-// from src/.
+// (without --write it only prints the literal). Spacing is tuned with the
+// commented constants at the top of the script. Never import dagre from src/.
 
 import type { Edge, Node } from '@xyflow/react'
 import type { CanvasNodeData, FlowEdgeData, NodeLayer } from '../types'
 import graph from './pipeline-graph.json'
 
 export const NODE_POSITIONS: Record<string, { x: number; y: number }> = {
-  'src-a': { x: 503, y: 0 },
-  'src-b': { x: 743, y: 0 },
-  'src-c': { x: 983, y: 0 },
-  'source-router': { x: 788, y: 132 },
-  'rate-limiter': { x: 710, y: 344 },
-  'idempotency': { x: 775, y: 476 },
-  'backpressure': { x: 775, y: 608 },
-  'redis-stream': { x: 690, y: 820 },
-  'worker-1': { x: 450, y: 952 },
-  'worker-2': { x: 795, y: 952 },
-  'worker-n': { x: 1035, y: 952 },
-  'conn-guard': { x: 933, y: 1164 },
-  'inspector': { x: 698, y: 1296 },
-  'semantic': { x: 813, y: 1428 },
-  'ddl': { x: 943, y: 1560 },
-  'validation': { x: 683, y: 1692 },
-  'execution': { x: 543, y: 1824 },
-  'healing': { x: 813, y: 1956 },
-  'memory': { x: 728, y: 2088 },
-  'pg-primary': { x: 683, y: 2432 },
-  'read-pool': { x: 683, y: 2564 },
-  'redis-store': { x: 803, y: 2300 },
-  'otel': { x: 743, y: 2776 },
-  'prometheus': { x: 743, y: 2908 },
-  'grafana': { x: 743, y: 3040 },
+  'src-a': { x: 0, y: 0 },
+  'src-b': { x: 0, y: 132 },
+  'src-c': { x: 0, y: 264 },
+  'source-router': { x: 236, y: 132 },
+  'rate-limiter': { x: 530, y: 132 },
+  'idempotency': { x: 766, y: 132 },
+  'backpressure': { x: 1002, y: 132 },
+  'redis-stream': { x: 1264, y: 132 },
+  'worker-1': { x: 1542, y: 0 },
+  'worker-2': { x: 1542, y: 132 },
+  'worker-n': { x: 1542, y: 264 },
+  'conn-guard': { x: 1794, y: 132 },
+  'inspector': { x: 2088, y: 132 },
+  'semantic': { x: 2423, y: 0 },
+  'ddl': { x: 2757, y: 0 },
+  'validation': { x: 3014, y: 0 },
+  'execution': { x: 3276, y: 132 },
+  'healing': { x: 3580, y: 264 },
+  'memory': { x: 3838, y: 132 },
+  'pg-primary': { x: 3557, y: 476 },
+  'read-pool': { x: 3838, y: 476 },
+  'redis-store': { x: 1133, y: 476 },
+  'otel': { x: 2423, y: 476 },
+  'prometheus': { x: 2693, y: 476 },
+  'grafana': { x: 2963, y: 476 },
 }
 
 // ── Validation of the JSON catalogue (it is untyped at the import boundary) ──
