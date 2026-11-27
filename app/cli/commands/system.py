@@ -12,6 +12,7 @@ from app.cli.output import (
     friendly_error,
     print_error,
     print_json,
+    set_json_errors,
     set_quiet,
 )
 
@@ -44,6 +45,7 @@ def health(
 ):
     """Check database connectivity and system health."""
     set_quiet(quiet)
+    set_json_errors(json_out)
     try:
         result = _run(_health_impl())
     except KeyboardInterrupt:
