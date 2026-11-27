@@ -1,0 +1,79 @@
+import { Handle, Position } from '@xyflow/react'
+import type { JSX } from 'react'
+import type { CanvasNodeData, NodeVisualState } from '../../types'
+import { resolveCanvasIcon } from './icons'
+
+interface StateStyle {
+  box: string
+  label: string
+  sublabel: string
+}
+
+// Colours come from the --c-* tokens (index.css). Hard borders, no shadow or glow.
+const STATE_STYLES: Record<NodeVisualState, StateStyle> = {
+  idle: {
+    box: 'bg-[var(--c-bg-node-idle)] border border-[var(--c-border-node)]',
+    label: 'text-[var(--c-text-primary)]',
+    sublabel: 'text-[var(--c-text-secondary)]',
+  },
+  active: {
+    box: 'bg-[var(--c-bg-node-active)] border border-[var(--c-border-node-active)]',
+    label: 'text-[var(--c-text-primary)]',
+    sublabel: 'text-[var(--c-text-primary)]',
+  },
+  visited: {
+    box: 'bg-[var(--c-bg-node-visited)] border border-[var(--c-border-node)]/50',
+    label: 'text-[var(--c-text-disabled)]',
+    sublabel: 'text-[var(--c-text-disabled)]',
+  },
+  error: {
+    box: 'bg-[var(--c-bg-node-error)] border border-[var(--c-border-node-error)]',
+    label: 'text-red-300',
+    sublabel: 'text-red-300',
+  },
+  selected: {
+    box: 'bg-[var(--c-bg-node-idle)] border-2 border-[var(--c-border-node-selected)]',
+    label: 'text-[var(--c-text-primary)]',
+    sublabel: 'text-[var(--c-text-secondary)]',
+  },
+}
+
+// Edges are the only visible connection: the handles are 1 px, fully transparent.
+const HANDLE_STYLE = {
+  width: 1,
+  height: 1,
+  minWidth: 0,
+  minHeight: 0,
+  background: 'transparent',
+  border: 'none',
+  opacity: 0,
+  pointerEvents: 'none',
+} as const
+
+/**
+ * Shared body of the four canvas node types (agent doc §4.2): 180 × 72, 10 px
+ * radius, 20 px icon, 14 px label, 11 px sublabel, one invisible target handle
+ * on top and one invisible source handle on the bottom.
+ */
+export default function NodeCard({ data }: { data: CanvasNodeData }): JSX.Element {
+  const Icon = resolveCanvasIcon(data.icon)
+  const style = STATE_STYLES[data.visualState ?? 'idle']
+
+  return (
+    <div
+      className={`box-border flex h-[72px] w-[180px] items-center gap-3 rounded-[10px] px-3 ${style.box}`}
+    >
+      <Handle type="target" position={Position.Top} isConnectable={false} style={HANDLE_STYLE} />
+      <Icon size={20} className={`shrink-0 ${style.sublabel}`} aria-hidden="true" />
+      <div className="min-w-0">
+        <div className={`truncate text-[14px] font-semibold leading-tight ${style.label}`}>
+          {data.label}
+        </div>
+        <div className={`mt-0.5 truncate text-[11px] leading-tight ${style.sublabel}`}>
+          {data.sublabel}
+        </div>
+      </div>
+      <Handle type="source" position={Position.Bottom} isConnectable={false} style={HANDLE_STYLE} />
+    </div>
+  )
+}
