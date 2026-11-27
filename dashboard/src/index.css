@@ -1,3 +1,5 @@
+@import '@xyflow/react/dist/style.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -48,6 +50,26 @@
   --c-edge-storage:         #34d399;   /* memory / storage writes — emerald */
   --c-edge-error:           #f43f5e;   /* DLQ / error paths — rose */
   --c-edge-observability:   #64748b;   /* OTel / Prometheus — slate */
+}
+
+/* ── React Flow theme (Pipeline canvas) ─────────────────────────────────────
+ * Maps the @xyflow/react --xy-* variables onto the design tokens.
+ * Source: dashboard-redesign-agent.md §2.
+ */
+.react-flow {
+  --xy-background-color-default:        var(--c-bg-base);
+  --xy-node-background-color-default:   var(--c-bg-node-idle);
+  --xy-node-border-default:             1px solid var(--c-border-node);
+  --xy-node-boxshadow-hover-default:    none;
+  --xy-node-boxshadow-selected-default: 0 0 0 2px var(--c-selection);
+  --xy-edge-stroke-default:             var(--c-edge-payload);
+  --xy-edge-stroke-width-default:       1.5;
+  --xy-edge-stroke-selected-default:    var(--c-selection);
+  --xy-minimap-background-color-default: var(--c-bg-surface);
+  --xy-controls-button-background-color-default: var(--c-bg-elevated);
+  --xy-controls-button-background-color-hover-default: var(--c-bg-node-active);
+  --xy-controls-button-color-default:   var(--c-text-secondary);
+  --xy-controls-button-border-color-default: var(--c-border);
 }
 
 @layer base {
@@ -199,4 +221,33 @@
 }
 .markdown-body a:hover {
   color: #a5b4fc;
+}
+
+/* ── Pipeline canvas edge animation (agent doc §4.3) ─────────────────────── */
+@keyframes flow-idle {
+  from { stroke-dashoffset: 24; }
+  to   { stroke-dashoffset: 0; }
+}
+@keyframes flow-active {
+  from { stroke-dashoffset: 16; }
+  to   { stroke-dashoffset: 0; }
+}
+
+.edge-idle {
+  stroke-dasharray: 8 4;
+  animation: flow-idle 2.0s linear infinite;
+  opacity: 0.3;
+}
+.edge-active {
+  stroke-dasharray: 10 6;
+  animation: flow-active 0.7s linear infinite;
+  opacity: 1.0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .edge-idle, .edge-active {
+    animation: none;
+    stroke-dasharray: none;
+    opacity: 0.5;
+  }
 }

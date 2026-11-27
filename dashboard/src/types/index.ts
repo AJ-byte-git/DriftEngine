@@ -246,3 +246,32 @@ export interface DLQResolveResponse {
   id: number
   resolved: boolean
 }
+
+// ── Pipeline canvas (Dashboard Phase 2) ─────────────────────────────────────
+
+export type NodeLayer =
+  | 'ingestion'
+  | 'gateway'
+  | 'queue'
+  | 'graph'
+  | 'storage'
+  | 'observability'
+
+export type NodeVisualState = 'idle' | 'active' | 'visited' | 'error' | 'selected'
+
+export interface CanvasNodeData extends Record<string, unknown> {
+  label: string
+  sublabel: string
+  icon: string // Lucide icon name, looked up at render time
+  layer: NodeLayer
+  visualState?: NodeVisualState
+  // populated during realtime polling or simulation:
+  activeEdgeColor?: string
+}
+
+export interface FlowEdgeData extends Record<string, unknown> {
+  color: string // a --c-edge-* CSS variable reference, e.g. 'var(--c-edge-payload)'
+  label?: string
+  active?: boolean // true = fast animation at full opacity
+  colorToken?: string // the token name, e.g. 'payload' — for debug only
+}
