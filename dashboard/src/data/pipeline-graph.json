@@ -1,0 +1,471 @@
+{
+  "nodes": [
+    {
+      "id": "src-a",
+      "label": "Source A",
+      "sublabel": "Flat JSON",
+      "icon": "FileJson",
+      "layer": "ingestion",
+      "type": "sourceNode"
+    },
+    {
+      "id": "src-b",
+      "label": "Source B",
+      "sublabel": "Nested JSON",
+      "icon": "Braces",
+      "layer": "ingestion",
+      "type": "sourceNode"
+    },
+    {
+      "id": "src-c",
+      "label": "Source C",
+      "sublabel": "Key-Value",
+      "icon": "AlignLeft",
+      "layer": "ingestion",
+      "type": "sourceNode"
+    },
+    {
+      "id": "source-router",
+      "label": "Source Router",
+      "sublabel": "+ Schema Normalizer",
+      "icon": "GitFork",
+      "layer": "ingestion",
+      "type": "serviceNode"
+    },
+    {
+      "id": "rate-limiter",
+      "label": "Rate Limiter",
+      "sublabel": "Fixed window / source",
+      "icon": "Gauge",
+      "layer": "gateway",
+      "type": "serviceNode"
+    },
+    {
+      "id": "idempotency",
+      "label": "Idempotency",
+      "sublabel": "DDL dedup + retry dedup",
+      "icon": "Fingerprint",
+      "layer": "gateway",
+      "type": "serviceNode"
+    },
+    {
+      "id": "backpressure",
+      "label": "Backpressure",
+      "sublabel": "Queue depth guard",
+      "icon": "Shield",
+      "layer": "gateway",
+      "type": "serviceNode"
+    },
+    {
+      "id": "redis-stream",
+      "label": "Redis Stream",
+      "sublabel": "ingestion_jobs",
+      "icon": "Radio",
+      "layer": "queue",
+      "type": "serviceNode"
+    },
+    {
+      "id": "worker-1",
+      "label": "Worker 1",
+      "sublabel": "Graph worker",
+      "icon": "Cpu",
+      "layer": "queue",
+      "type": "workerNode"
+    },
+    {
+      "id": "worker-2",
+      "label": "Worker 2",
+      "sublabel": "Graph worker",
+      "icon": "Cpu",
+      "layer": "queue",
+      "type": "workerNode"
+    },
+    {
+      "id": "worker-n",
+      "label": "Worker N",
+      "sublabel": "Graph worker",
+      "icon": "Cpu",
+      "layer": "queue",
+      "type": "workerNode"
+    },
+    {
+      "id": "conn-guard",
+      "label": "connectivity_guard",
+      "sublabel": "DB liveness probe",
+      "icon": "Activity",
+      "layer": "graph",
+      "type": "agentNode"
+    },
+    {
+      "id": "inspector",
+      "label": "inspector",
+      "sublabel": "Schema drift detection",
+      "icon": "Search",
+      "layer": "graph",
+      "type": "agentNode"
+    },
+    {
+      "id": "semantic",
+      "label": "semantic",
+      "sublabel": "3-layer semantic analysis",
+      "icon": "GitBranch",
+      "layer": "graph",
+      "type": "agentNode"
+    },
+    {
+      "id": "ddl",
+      "label": "ddl",
+      "sublabel": "DDL generation",
+      "icon": "Database",
+      "layer": "graph",
+      "type": "agentNode"
+    },
+    {
+      "id": "validation",
+      "label": "validation",
+      "sublabel": "Syntax / allowlist / diff",
+      "icon": "ShieldCheck",
+      "layer": "graph",
+      "type": "agentNode"
+    },
+    {
+      "id": "execution",
+      "label": "execution",
+      "sublabel": "DDL exec + INSERT",
+      "icon": "Zap",
+      "layer": "graph",
+      "type": "agentNode"
+    },
+    {
+      "id": "healing",
+      "label": "healing",
+      "sublabel": "Self-healing retry loop",
+      "icon": "HeartPulse",
+      "layer": "graph",
+      "type": "agentNode"
+    },
+    {
+      "id": "memory",
+      "label": "memory",
+      "sublabel": "pgvector write",
+      "icon": "MemoryStick",
+      "layer": "graph",
+      "type": "agentNode"
+    },
+    {
+      "id": "pg-primary",
+      "label": "PostgreSQL",
+      "sublabel": "Primary write pool",
+      "icon": "HardDrive",
+      "layer": "storage",
+      "type": "serviceNode"
+    },
+    {
+      "id": "read-pool",
+      "label": "Read Pool",
+      "sublabel": "CQRS replica",
+      "icon": "BookOpen",
+      "layer": "storage",
+      "type": "serviceNode"
+    },
+    {
+      "id": "redis-store",
+      "label": "Redis",
+      "sublabel": "Cache / job state / circuit",
+      "icon": "Layers",
+      "layer": "storage",
+      "type": "serviceNode"
+    },
+    {
+      "id": "otel",
+      "label": "OpenTelemetry",
+      "sublabel": "Spans per node",
+      "icon": "Telescope",
+      "layer": "observability",
+      "type": "serviceNode"
+    },
+    {
+      "id": "prometheus",
+      "label": "Prometheus",
+      "sublabel": "Golden-signal metrics",
+      "icon": "BarChart2",
+      "layer": "observability",
+      "type": "serviceNode"
+    },
+    {
+      "id": "grafana",
+      "label": "Grafana",
+      "sublabel": "Dashboards",
+      "icon": "LineChart",
+      "layer": "observability",
+      "type": "serviceNode"
+    }
+  ],
+  "edges": [
+    {
+      "source": "src-a",
+      "target": "source-router",
+      "colorToken": "payload"
+    },
+    {
+      "source": "src-b",
+      "target": "source-router",
+      "colorToken": "payload"
+    },
+    {
+      "source": "src-c",
+      "target": "source-router",
+      "colorToken": "payload"
+    },
+    {
+      "source": "source-router",
+      "target": "rate-limiter",
+      "colorToken": "payload",
+      "label": "normalized payload"
+    },
+    {
+      "source": "rate-limiter",
+      "target": "idempotency",
+      "colorToken": "payload"
+    },
+    {
+      "source": "idempotency",
+      "target": "backpressure",
+      "colorToken": "payload"
+    },
+    {
+      "source": "backpressure",
+      "target": "redis-stream",
+      "colorToken": "queue",
+      "label": "202 + job_id"
+    },
+    {
+      "source": "redis-stream",
+      "target": "worker-1",
+      "colorToken": "queue",
+      "label": "consistent hash"
+    },
+    {
+      "source": "redis-stream",
+      "target": "worker-2",
+      "colorToken": "queue",
+      "label": "consistent hash"
+    },
+    {
+      "source": "redis-stream",
+      "target": "worker-n",
+      "colorToken": "queue",
+      "label": "consistent hash"
+    },
+    {
+      "source": "worker-1",
+      "target": "conn-guard",
+      "colorToken": "payload",
+      "label": "GraphState"
+    },
+    {
+      "source": "worker-2",
+      "target": "conn-guard",
+      "colorToken": "payload",
+      "label": "GraphState"
+    },
+    {
+      "source": "worker-n",
+      "target": "conn-guard",
+      "colorToken": "payload",
+      "label": "GraphState"
+    },
+    {
+      "source": "conn-guard",
+      "target": "inspector",
+      "colorToken": "payload",
+      "label": "db_reachable: true"
+    },
+    {
+      "source": "conn-guard",
+      "target": "redis-stream",
+      "colorToken": "error",
+      "label": "DB_UNAVAILABLE → re-queue"
+    },
+    {
+      "source": "inspector",
+      "target": "execution",
+      "colorToken": "payload",
+      "label": "NO_DRIFT"
+    },
+    {
+      "source": "inspector",
+      "target": "ddl",
+      "colorToken": "payload",
+      "label": "NEW_SCALAR / TYPE_WIDENING"
+    },
+    {
+      "source": "inspector",
+      "target": "semantic",
+      "colorToken": "semantic",
+      "label": "NEW_NESTED / TYPE_CONFLICT"
+    },
+    {
+      "source": "semantic",
+      "target": "ddl",
+      "colorToken": "semantic",
+      "label": "SemanticContext"
+    },
+    {
+      "source": "ddl",
+      "target": "validation",
+      "colorToken": "ddl",
+      "label": "DDLProposal"
+    },
+    {
+      "source": "ddl",
+      "target": "memory",
+      "colorToken": "error",
+      "label": "DLQ / PENDING_REVIEW"
+    },
+    {
+      "source": "validation",
+      "target": "execution",
+      "colorToken": "ddl",
+      "label": "passed: true"
+    },
+    {
+      "source": "validation",
+      "target": "memory",
+      "colorToken": "ddl",
+      "label": "passed: false"
+    },
+    {
+      "source": "execution",
+      "target": "healing",
+      "colorToken": "error",
+      "label": "InsertExecutionError"
+    },
+    {
+      "source": "execution",
+      "target": "memory",
+      "colorToken": "storage",
+      "label": "terminal: SUCCESS"
+    },
+    {
+      "source": "healing",
+      "target": "memory",
+      "colorToken": "error",
+      "label": "max retries"
+    },
+    {
+      "source": "memory",
+      "target": "pg-primary",
+      "colorToken": "storage",
+      "label": "pgvector write"
+    },
+    {
+      "source": "execution",
+      "target": "pg-primary",
+      "colorToken": "storage",
+      "label": "DDL + INSERT"
+    },
+    {
+      "source": "pg-primary",
+      "target": "read-pool",
+      "colorToken": "storage",
+      "label": "CQRS"
+    },
+    {
+      "source": "execution",
+      "target": "redis-store",
+      "colorToken": "storage",
+      "label": "cache invalidate"
+    },
+    {
+      "source": "inspector",
+      "target": "redis-store",
+      "colorToken": "storage",
+      "label": "cache write"
+    },
+    {
+      "source": "semantic",
+      "target": "redis-store",
+      "colorToken": "storage",
+      "label": "schema cache read"
+    },
+    {
+      "source": "backpressure",
+      "target": "redis-store",
+      "colorToken": "queue",
+      "label": "queue_depth"
+    },
+    {
+      "source": "rate-limiter",
+      "target": "redis-store",
+      "colorToken": "queue",
+      "label": "window counters"
+    },
+    {
+      "source": "idempotency",
+      "target": "redis-store",
+      "colorToken": "queue",
+      "label": "dedup keys"
+    },
+    {
+      "source": "conn-guard",
+      "target": "otel",
+      "colorToken": "observability",
+      "label": "span"
+    },
+    {
+      "source": "inspector",
+      "target": "otel",
+      "colorToken": "observability",
+      "label": "span"
+    },
+    {
+      "source": "semantic",
+      "target": "otel",
+      "colorToken": "observability",
+      "label": "span"
+    },
+    {
+      "source": "ddl",
+      "target": "otel",
+      "colorToken": "observability",
+      "label": "span"
+    },
+    {
+      "source": "validation",
+      "target": "otel",
+      "colorToken": "observability",
+      "label": "span"
+    },
+    {
+      "source": "execution",
+      "target": "otel",
+      "colorToken": "observability",
+      "label": "span"
+    },
+    {
+      "source": "healing",
+      "target": "otel",
+      "colorToken": "observability",
+      "label": "span"
+    },
+    {
+      "source": "memory",
+      "target": "otel",
+      "colorToken": "observability",
+      "label": "span"
+    },
+    {
+      "source": "otel",
+      "target": "prometheus",
+      "colorToken": "observability",
+      "label": "metrics"
+    },
+    {
+      "source": "prometheus",
+      "target": "grafana",
+      "colorToken": "observability",
+      "label": "scrape"
+    }
+  ]
+}
