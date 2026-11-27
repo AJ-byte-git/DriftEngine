@@ -85,7 +85,7 @@ export default function Analysis() {
       <h1 className="text-2xl font-bold text-white">Analysis</h1>
 
       {/* ── Trigger panel ─────────────────────────────────────────────────── */}
-      <section className="rounded-xl bg-gray-900 border border-gray-800 px-6 py-5 space-y-5">
+      <section className="rounded-[10px] bg-[var(--c-bg-surface)] border border-[var(--c-border)] px-6 py-5 space-y-5">
         <h2 className="text-sm font-semibold text-gray-300">Run Analysis</h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
@@ -102,7 +102,7 @@ export default function Analysis() {
                   <label
                     key={db}
                     className="flex items-center gap-2.5 cursor-pointer rounded-md px-2 py-1.5
-                               hover:bg-gray-800 transition-colors"
+                               hover:bg-[var(--c-bg-elevated)] transition-colors"
                   >
                     <input
                       type="checkbox"
@@ -134,7 +134,7 @@ export default function Analysis() {
                   <label
                     key={table}
                     className="flex items-center gap-2.5 cursor-pointer rounded-md px-2 py-1.5
-                               hover:bg-gray-800 transition-colors"
+                               hover:bg-[var(--c-bg-elevated)] transition-colors"
                   >
                     <input
                       type="checkbox"
@@ -155,8 +155,8 @@ export default function Analysis() {
           <button
             onClick={() => void handleRunAnalysis()}
             disabled={selectedDbs.length === 0 || running}
-            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm
-                       font-semibold text-white hover:bg-indigo-500 transition-colors
+            className="flex items-center gap-2 rounded-lg bg-[var(--c-accent)] px-5 py-2.5 text-sm
+                       font-semibold text-white hover:bg-[var(--c-accent-hover)] transition-colors
                        disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {running ? (

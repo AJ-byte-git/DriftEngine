@@ -126,6 +126,12 @@
   .border-gray-800 { border-color: var(--c-border) !important; }
   .border-gray-700 { border-color: #374151 !important; }
 
+  /* Dividers and rings — same --c-border token as .border-gray-800 above.
+     Tailwind emits divide-* on the sibling selector and ring-* via --tw-ring-color,
+     so both need their own override. */
+  .divide-gray-800 > :not([hidden]) ~ :not([hidden]) { border-color: var(--c-border) !important; }
+  .ring-gray-800 { --tw-ring-color: var(--c-border) !important; }
+
   /* Input background → elevated token */
   .bg-gray-800 { background-color: var(--c-bg-elevated) !important; }
 }

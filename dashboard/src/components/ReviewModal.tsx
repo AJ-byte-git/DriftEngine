@@ -43,7 +43,7 @@ const CONFIG: Record<
   resolve: {
     title: 'Mark as Resolved',
     confirmLabel: 'Mark Resolved',
-    confirmClass: 'bg-indigo-600 hover:bg-indigo-500',
+    confirmClass: 'bg-[var(--c-accent)] hover:bg-[var(--c-accent-hover)]',
     Icon: CheckCheck,
   },
 }

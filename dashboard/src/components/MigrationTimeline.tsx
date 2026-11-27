@@ -61,12 +61,12 @@ export default function MigrationTimeline({ history }: MigrationTimelineProps) {
               <div className={`mt-5 h-3 w-3 rounded-full flex-shrink-0 ring-2 ring-canvas-base ${dot}`} />
               {/* Vertical line — hidden on last item */}
               {!isLast && (
-                <div className="flex-1 w-px bg-gray-700 mt-1 mb-0" />
+                <div className="flex-1 w-px bg-[var(--c-border)] mt-1 mb-0" />
               )}
             </div>
 
             {/* ── Card ── */}
-            <div className={`flex-1 rounded-xl bg-gray-900 border border-gray-800 px-5 py-4 ${isLast ? '' : 'mb-4'}`}>
+            <div className={`flex-1 rounded-[10px] bg-[var(--c-bg-surface)] border border-[var(--c-border)] px-5 py-4 ${isLast ? '' : 'mb-4'}`}>
               {/* Top row */}
               <div className="flex flex-wrap items-center gap-2 mb-3">
                 <span

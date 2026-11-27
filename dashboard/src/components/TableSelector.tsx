@@ -47,7 +47,7 @@ export default function TableSelector({
                 'w-full rounded-md px-3 py-1.5 text-left text-sm transition-colors',
                 selected === t
                   ? 'bg-indigo-600 text-white font-medium'
-                  : 'text-gray-400 hover:bg-gray-800 hover:text-gray-100',
+                  : 'text-gray-400 hover:bg-[var(--c-bg-elevated)] hover:text-gray-100',
               ].join(' ')}
             >
               {t}

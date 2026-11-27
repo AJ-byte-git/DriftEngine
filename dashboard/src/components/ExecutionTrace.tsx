@@ -66,14 +66,14 @@ function Step({ icon, label, status, isLast = false, children }: StepProps) {
   const [open, setOpen] = useState(true)
 
   const dotColour: Record<StepStatus, string> = {
-    ok:      'bg-green-500 ring-green-900',
-    warn:    'bg-amber-500 ring-amber-900',
-    error:   'bg-red-500 ring-red-900',
-    skipped: 'bg-gray-700 ring-gray-800',
+    ok:      'bg-[var(--c-success)] ring-green-900',
+    warn:    'bg-[var(--c-warning)] ring-amber-900',
+    error:   'bg-[var(--c-error)] ring-red-900',
+    skipped: 'bg-[var(--c-text-disabled)] ring-[var(--c-border)]',
   }
 
   const labelColour: Record<StepStatus, string> = {
-    ok:      'text-white',
+    ok:      'text-[var(--c-text-primary)]',
     warn:    'text-amber-300',
     error:   'text-red-400',
     skipped: 'text-gray-500',
@@ -91,14 +91,14 @@ function Step({ icon, label, status, isLast = false, children }: StepProps) {
       {/* Connector column */}
       <div className="flex flex-col items-center flex-shrink-0 w-5 mt-1">
         <div className={`h-2.5 w-2.5 rounded-full ring-2 flex-shrink-0 ${dotColour[status]}`} />
-        {!isLast && <div className="flex-1 w-px bg-gray-800 mt-1" />}
+        {!isLast && <div className="flex-1 w-px bg-[var(--c-border)] mt-1" />}
       </div>
 
       {/* Card */}
-      <div className={`flex-1 mb-3 rounded-xl border ${
+      <div className={`flex-1 mb-3 rounded-[10px] border ${
         status === 'skipped'
-          ? 'border-gray-800/50 bg-gray-900/30'
-          : 'border-gray-800 bg-gray-900'
+          ? 'border-[color-mix(in_srgb,var(--c-border)_50%,transparent)] bg-[color-mix(in_srgb,var(--c-bg-surface)_30%,transparent)]'
+          : 'border-[var(--c-border)] bg-[var(--c-bg-surface)]'
       }`}>
         {/* Header row */}
         <button
@@ -122,7 +122,7 @@ function Step({ icon, label, status, isLast = false, children }: StepProps) {
 
         {/* Body */}
         {open && status !== 'skipped' && children && (
-          <div className="border-t border-gray-800 px-4 py-3 space-y-2.5">
+          <div className="border-t border-[var(--c-border)] px-4 py-3 space-y-2.5">
             {children}
           </div>
         )}

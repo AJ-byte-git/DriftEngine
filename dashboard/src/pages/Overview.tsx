@@ -73,7 +73,7 @@ export default function Overview() {
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-widest text-gray-500">
           System Health
         </h2>
-        <div className="rounded-xl bg-gray-900 border border-gray-800 px-6 py-5">
+        <div className="rounded-[10px] bg-[var(--c-bg-surface)] border border-[var(--c-border)] px-6 py-5">
           <div className="flex flex-wrap items-center gap-6">
             {healthFetching && !health ? (
               <>
@@ -126,7 +126,7 @@ export default function Overview() {
             <StatCard label="Stale Columns" value={stats.stale_column_candidates} alertColor="text-amber-400" />
           </div>
         ) : (
-          <div className="rounded-xl bg-gray-900 border border-gray-800 px-6 py-8 text-center text-gray-600">
+          <div className="rounded-[10px] bg-[var(--c-bg-surface)] border border-[var(--c-border)] px-6 py-8 text-center text-gray-600">
             Stats unavailable
           </div>
         )}
@@ -137,7 +137,7 @@ export default function Overview() {
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-widest text-gray-500">
           Quick Navigation
         </h2>
-        <div className="flex items-center gap-3 rounded-xl bg-gray-900 border border-gray-800 px-6 py-4">
+        <div className="flex items-center gap-3 rounded-[10px] bg-[var(--c-bg-surface)] border border-[var(--c-border)] px-6 py-4">
           <span className="text-sm text-gray-400 flex items-center gap-1.5">
               Jump to database <ArrowRight size={13} />
             </span>
@@ -173,7 +173,7 @@ function StatusBadge({ label, status }: { label: string; status: string }) {
   return (
     <div className="flex items-center gap-2">
       <span
-        className={`h-2.5 w-2.5 rounded-full ${isOk ? 'bg-green-400' : status === 'unknown' ? 'bg-gray-600' : 'bg-red-500'}`}
+        className={`h-2.5 w-2.5 rounded-full ${isOk ? 'bg-[var(--c-success)]' : status === 'unknown' ? 'bg-gray-600' : 'bg-[var(--c-error)]'}`}
       />
       <span className="text-sm text-gray-300">{label}</span>
       <span

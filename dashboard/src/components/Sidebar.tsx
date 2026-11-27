@@ -55,7 +55,7 @@ export default function Sidebar() {
   const allOk = dbOk && apiOk
 
   return (
-    <aside className="flex w-60 flex-shrink-0 flex-col bg-gray-900 border-r border-gray-800">
+    <aside className="flex w-60 flex-shrink-0 flex-col bg-[var(--c-bg-surface)] border-r border-[var(--c-border)]">
       {/* Brand */}
       <div className="px-5 py-5 border-b border-gray-800">
         <div className="flex items-center gap-2">
@@ -83,8 +83,8 @@ export default function Sidebar() {
                 [
                   'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors',
                   isActive
-                    ? 'bg-indigo-600 text-white font-medium shadow-sm'
-                    : 'text-gray-400 hover:bg-gray-800 hover:text-gray-100',
+                    ? 'bg-[var(--c-accent)] text-white font-medium shadow-sm'
+                    : 'text-gray-400 hover:bg-[var(--c-bg-elevated)] hover:text-gray-100',
                 ].join(' ')
               }
             >
@@ -118,8 +118,8 @@ export default function Sidebar() {
               health === undefined
                 ? 'bg-gray-600'
                 : allOk
-                  ? 'bg-green-400 animate-pulse'
-                  : 'bg-red-500',
+                  ? 'bg-[var(--c-success)] animate-pulse'
+                  : 'bg-[var(--c-error)]',
             ].join(' ')}
           />
           <p className="text-xs text-gray-600">

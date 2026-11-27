@@ -23,7 +23,7 @@ export function Skeleton({ className = '' }: SkeletonProps) {
 // ── Stat card shape ───────────────────────────────────────────────────────────
 export function SkeletonCard() {
   return (
-    <div className="rounded-xl bg-gray-900 border border-gray-800 px-5 py-4 space-y-3">
+    <div className="rounded-[10px] bg-[var(--c-bg-surface)] border border-[var(--c-border)] px-5 py-4 space-y-3">
       <Skeleton className="h-3 w-24" />
       <Skeleton className="h-8 w-16" />
     </div>
@@ -74,7 +74,7 @@ export function SkeletonTimeline({ entries = 3 }: SkeletonTimelineProps) {
       {Array.from({ length: entries }).map((_, i) => (
         <div
           key={i}
-          className="rounded-xl bg-gray-900 border border-gray-800 px-5 py-4 space-y-3"
+          className="rounded-[10px] bg-[var(--c-bg-surface)] border border-[var(--c-border)] px-5 py-4 space-y-3"
         >
           <div className="flex items-center gap-3">
             <Skeleton className="h-3 w-20" />
@@ -91,7 +91,7 @@ export function SkeletonTimeline({ entries = 3 }: SkeletonTimelineProps) {
 // ── Analysis card shape ───────────────────────────────────────────────────────
 export function SkeletonAnalysisCard() {
   return (
-    <div className="rounded-xl bg-gray-900 border border-gray-800 px-5 py-4 space-y-3">
+    <div className="rounded-[10px] bg-[var(--c-bg-surface)] border border-[var(--c-border)] px-5 py-4 space-y-3">
       <div className="flex items-center gap-3">
         <Skeleton className="h-3 w-16" />
         <Skeleton className="h-5 w-20 rounded-full" />
