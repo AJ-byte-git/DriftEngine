@@ -49,7 +49,7 @@ from app.agent.rule_engine import DDLProposal, generate_rule_based_ddl
 from app.db.connection import get_connection
 from app.gateway.idempotency import ddl_dedup
 from app.graph.state import GraphState
-from app.healing.loop import write_dlq
+from app.healing.loop import dlq_terminal_reason, write_dlq
 from app.inspector.drift import DriftType
 from app.inspector.catalog import get_columns
 
@@ -96,13 +96,16 @@ async def _dead_letter(
 ) -> GraphState:
     """Record a DDL-level dead letter and return the terminal DLQ state.
 
-    Writes one dlq_ingestion_failures row (best effort — write_dlq logs and
-    swallows its own errors; a connection failure is logged here).  Never raises.
+    Writes one dlq_ingestion_failures row on a fresh pool connection (clean
+    transaction).  If the row cannot be written — write_dlq returns False, or no
+    connection is available — a CRITICAL is logged and terminal_reason is
+    prefixed ``DLQ_WRITE_FAILED:``; terminal_status stays DLQ.  Never raises.
     """
     target_table = state["target_table"]
+    written = False
     try:
         async with get_connection() as conn:
-            await write_dlq(
+            written = await write_dlq(
                 target_table=target_table,
                 payload=state["payload"],
                 failure_reason=failure_reason,
@@ -114,12 +117,15 @@ async def _dead_letter(
                 conn=conn,
             )
     except Exception as exc:  # noqa: BLE001 — the DLQ outcome must still be returned
-        logger.error("ddl_node: could not record DLQ row for %s (%s)", target_table, exc)
+        logger.critical(
+            "ddl_node: could not record DLQ row for %s — no connection (%s)",
+            target_table, type(exc).__name__,
+        )
     return {
         **state,
         "ddl_proposal": proposals or None,
         "terminal_status": "DLQ",
-        "terminal_reason": terminal_reason,
+        "terminal_reason": dlq_terminal_reason(terminal_reason, written),
     }
 
 

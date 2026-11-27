@@ -21,6 +21,7 @@ import pytest_asyncio
 
 from app.inspector.catalog import (
     ColumnDefinition,
+    _validate_identifier,
     bootstrap_user_table,
     get_columns,
     table_exists,
@@ -250,6 +251,32 @@ class TestBuildDriftReport:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
+class TestValidateIdentifier:
+    """H1: the whole string must match — ``$`` also matches before a trailing newline."""
+
+    @pytest.mark.parametrize("name", ["orders", "_orders", "Orders_2", "a", "t1_x_Y"])
+    def test_valid_names_are_accepted(self, name):
+        _validate_identifier(name)  # no raise
+
+    @pytest.mark.parametrize(
+        "name",
+        ["orders\n", "orders\r\n", "\norders", " orders", "orders ", "or ders",
+         "orders;", "1orders", "", "or-ders", "orders\x00", "ordérs"],
+    )
+    def test_invalid_names_are_rejected(self, name):
+        with pytest.raises(ValueError, match="not safe"):
+            _validate_identifier(name)
+
+    def test_non_string_is_rejected(self):
+        with pytest.raises(ValueError):
+            _validate_identifier(None)  # type: ignore[arg-type]
+
+    async def test_bootstrap_rejects_a_trailing_newline_before_any_ddl(self, db_conn):
+        with pytest.raises(ValueError):
+            await bootstrap_user_table("orders\n", db_conn)
+        assert await table_exists("orders", db_conn) is False
+
+
 class TestCatalog:
 
     async def test_table_exists_false_for_unknown(self, db_conn):

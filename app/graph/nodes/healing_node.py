@@ -27,7 +27,13 @@ import logging
 from app.db.connection import get_connection
 from app.execution.query_runner import InsertExecutionError
 from app.graph.state import GraphState
-from app.healing.loop import bypass_to_dlq, run_healing_loop, should_bypass_healing, write_dlq
+from app.healing.loop import (
+    bypass_to_dlq,
+    dlq_terminal_reason,
+    run_healing_loop,
+    should_bypass_healing,
+    write_dlq,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +96,10 @@ async def healing_node(state: GraphState) -> GraphState:
         # ── Handle pending DLQ write (from _maybe_dlq on validation failure) ──
         pending_dlq = result.pop("_pending_dlq", None)
         if pending_dlq is not None:
-            await write_dlq(conn=conn, **pending_dlq)
+            written = await write_dlq(conn=conn, **pending_dlq)
+            result["terminal_reason"] = dlq_terminal_reason(
+                result.get("terminal_reason") or "", written
+            )
 
     logger.info(
         "healing_node: attempt complete — heal_attempts=%d terminal_status=%s",

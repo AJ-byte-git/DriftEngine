@@ -107,9 +107,13 @@ def _validate_identifier(name: str) -> None:
 
     Permits letters, digits, and underscores only — consistent with standard
     PostgreSQL unquoted identifier rules.
+
+    Uses ``fullmatch``: a ``re.match(r"^...$")`` check also accepts a trailing
+    newline (``$`` matches just before a final newline character), so a name
+    ending in a newline would pass.
     """
     import re
-    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
         raise ValueError(
             f"Table name {name!r} contains characters that are not safe for "
             "use as an unquoted SQL identifier."

@@ -8,6 +8,8 @@ Rules (from AGENT.md ## ExecutionAgent Node):
 - On success: return inserted row id.
 - On exception: raise InsertExecutionError with pg_error_message and pg_traceback.
 - sql and bound_values are always the matched pair from InsertStatement.
+- Each attempt runs in its own savepoint (H1): a failed INSERT never leaves the
+  connection's transaction aborted.
 """
 
 from __future__ import annotations
@@ -63,15 +65,21 @@ async def execute_insert(
     logger.debug("execute_insert: sql=%s", stmt.sql)
 
     try:
-        cur = await conn.execute(stmt.sql, stmt.bound_values)
-        row = await cur.fetchone()
+        # Savepoint per attempt (H1): inside the connection's open transaction
+        # conn.transaction() is a SAVEPOINT, so a failed INSERT rolls back only
+        # this attempt.  The transaction is not left aborted, and the caller can
+        # still write the DLQ row on this same connection.  Work done earlier in
+        # the transaction is untouched.
+        async with conn.transaction():
+            cur = await conn.execute(stmt.sql, stmt.bound_values)
+            row = await cur.fetchone()
 
-        if row is None:
-            raise InsertExecutionError(
-                message="INSERT returned no row (RETURNING id yielded no result)",
-                pg_error_message="No row returned from INSERT",
-                pg_traceback=None,
-            )
+            if row is None:
+                raise InsertExecutionError(
+                    message="INSERT returned no row (RETURNING id yielded no result)",
+                    pg_error_message="No row returned from INSERT",
+                    pg_traceback=None,
+                )
 
         inserted_id = row[0]
         logger.info("execute_insert: success — inserted id=%s", inserted_id)
