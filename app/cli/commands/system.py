@@ -5,6 +5,7 @@ import httpx
 import typer
 from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
 from app.cli.output import (
     cprint,
@@ -15,6 +16,7 @@ from app.cli.output import (
     set_json_errors,
     set_quiet,
 )
+from app.cli.util import emit, run_command, status_text
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -189,3 +191,181 @@ def _render(result: dict) -> None:
     cprint()
     cprint(t)
     cprint()
+
+
+# ── system stats ─────────────────────────────────────────────────────────────
+# The queries are COPIED from app/routers/dashboard.py dashboard_stats() (the
+# router is never imported).  One deliberate difference: `ingestion_jobs` (added
+# by B1, after that query was written) is excluded from the user-table count, as
+# it is a system table.  Output keys match the dashboard's /dashboard/stats JSON.
+
+_SYSTEM_TABLES = (
+    "schema_migration_log", "dlq_ingestion_failures", "column_presence_log",
+    "vector_drift_memory", "vector_semantic_graph", "analysis_sessions",
+    "ingestion_jobs",
+)
+
+_STATS_QUERIES: tuple[tuple[str, str, tuple], ...] = (
+    (
+        "total_tables",
+        """
+        SELECT COUNT(*)
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_type = 'BASE TABLE'
+          AND table_name <> ALL(%s)
+        """,
+        (list(_SYSTEM_TABLES),),
+    ),
+    ("total_migrations", "SELECT COUNT(*) FROM schema_migration_log", ()),
+    (
+        "pending_review_count",
+        "SELECT COUNT(*) FROM schema_migration_log WHERE status = 'PENDING_REVIEW'",
+        (),
+    ),
+    ("dlq_count", "SELECT COUNT(*) FROM dlq_ingestion_failures", ()),
+    ("vector_memory_count", "SELECT COUNT(*) FROM vector_drift_memory", ()),
+    ("semantic_graph_entries", "SELECT COUNT(*) FROM vector_semantic_graph", ()),
+    (
+        "stale_column_candidates",
+        "SELECT COUNT(*) FROM column_presence_log WHERE status = 'STALE_COLUMN_CANDIDATE'",
+        (),
+    ),
+)
+
+# key → (label, highlight style when the count is above zero)
+_STATS_LAYOUT: tuple[tuple[str, str, str | None], ...] = (
+    ("total_tables", "User tables", None),
+    ("total_migrations", "Total migrations", None),
+    ("pending_review_count", "Pending review", "warning"),  # amber
+    ("dlq_count", "DLQ records", "error"),                  # red
+    ("vector_memory_count", "Vector memory", None),
+    ("semantic_graph_entries", "Semantic graph", None),
+    ("stale_column_candidates", "Stale columns", "warning"),  # amber
+)
+
+
+@app.command("stats")
+def stats(
+    json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
+):
+    """Show system statistics (tables, migrations, DLQ, memory)."""
+    run_command(_stats_impl, json_out, json_out=json_out, quiet=quiet)
+
+
+async def _stats_impl(json_out: bool) -> None:
+    from app.cli.db import get_cli_conn
+
+    result: dict[str, int] = {}
+    async with get_cli_conn() as conn:
+        for key, query, params in _STATS_QUERIES:
+            cur = await conn.execute(query, params)
+            result[key] = (await cur.fetchone())[0]
+
+    def render() -> None:
+        t = Table(show_header=False, box=None, padding=(0, 2))
+        t.add_column("label")
+        t.add_column("value", justify="right")
+        for key, label, highlight in _STATS_LAYOUT:
+            value = result[key]
+            t.add_row(label, Text(f"{value:,}", style=highlight if highlight and value else ""))
+        cprint()
+        cprint("  [bold]System Statistics[/bold]")
+        cprint()
+        cprint(t)
+        cprint()
+
+    emit(json_out, result, render)
+
+
+# ── system circuit-breakers ──────────────────────────────────────────────────
+
+REDIS_READ_TIMEOUT_S = 2.0
+
+
+async def _read_breakers() -> dict[str, tuple[str | None, int]] | None:
+    """provider → (state or None if the key is absent, failure_count).
+
+    Read-only (GET only).  Returns None if Redis is not configured/reachable.
+    """
+    from app.config import settings
+    from app.resilience.circuit_breaker import PROVIDERS, key
+
+    if not getattr(settings, "redis_url", None):
+        return None
+    import redis.asyncio as aioredis
+
+    client = aioredis.from_url(
+        settings.redis_url,
+        decode_responses=True,
+        socket_connect_timeout=REDIS_READ_TIMEOUT_S,
+        socket_timeout=REDIS_READ_TIMEOUT_S,
+    )
+    try:
+        out: dict[str, tuple[str | None, int]] = {}
+        for provider in PROVIDERS:
+            state = await asyncio.wait_for(
+                client.get(key(provider, "state")), timeout=REDIS_READ_TIMEOUT_S
+            )
+            failures = await asyncio.wait_for(
+                client.get(key(provider, "failure_count")), timeout=REDIS_READ_TIMEOUT_S
+            )
+            out[provider] = (state, int(failures) if failures else 0)
+        return out
+    except Exception:  # noqa: BLE001 — Redis is optional: any failure = "not configured"
+        return None
+    finally:
+        try:
+            await client.aclose()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@app.command("circuit-breakers")
+def circuit_breakers(
+    json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
+):
+    """Show circuit-breaker state per LLM/embedding provider (from Redis)."""
+    run_command(_breakers_impl, json_out, json_out=json_out, quiet=quiet)
+
+
+async def _breakers_impl(json_out: bool) -> None:
+    from app.config import settings
+    from app.resilience.circuit_breaker import PROVIDERS
+
+    readings = await _read_breakers()
+    window_s = settings.circuit_window_s
+
+    rows = []
+    for provider in PROVIDERS:
+        if readings is None:
+            rows.append({"provider": provider, "state": None, "failures": None,
+                         "window_s": window_s, "configured": False, "never_tripped": False})
+            continue
+        state, failures = readings[provider]
+        rows.append({"provider": provider, "state": state or "CLOSED", "failures": failures,
+                     "window_s": window_s, "configured": True, "never_tripped": state is None})
+
+    def render() -> None:
+        t = Table(box=None, padding=(0, 2), header_style="bold")
+        for header in ("Provider", "State", "Failures", "Window"):
+            t.add_column(header)
+        for r in rows:
+            if not r["configured"]:
+                t.add_row(Text(r["provider"], style="cyan"), Text("– not configured", style="muted"),
+                          Text("–", style="muted"), Text("–", style="muted"))
+                continue
+            state_cell = status_text(r["state"])
+            if r["never_tripped"]:
+                state_cell.append(" (never tripped)", style="muted")
+            t.add_row(Text(r["provider"], style="cyan"), state_cell,
+                      Text(str(r["failures"])), Text(f"{r['window_s']}s"))
+        cprint()
+        cprint("  [bold]Circuit Breakers[/bold]")
+        cprint()
+        cprint(t)
+        cprint()
+
+    emit(json_out, rows, render)
