@@ -71,7 +71,7 @@ function Paginator({ page, totalPages, total, onPrev, onNext }: PaginatorProps) 
           onClick={onPrev}
           disabled={page === 1}
           className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-gray-500
-                     hover:bg-gray-800 hover:text-gray-300 transition-colors
+                     hover:bg-[var(--c-bg-elevated)] hover:text-gray-300 transition-colors
                      disabled:opacity-30 disabled:cursor-not-allowed"
         >
           <ChevronLeft size={13} /> Prev
@@ -83,7 +83,7 @@ function Paginator({ page, totalPages, total, onPrev, onNext }: PaginatorProps) 
           onClick={onNext}
           disabled={page === totalPages}
           className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-gray-500
-                     hover:bg-gray-800 hover:text-gray-300 transition-colors
+                     hover:bg-[var(--c-bg-elevated)] hover:text-gray-300 transition-colors
                      disabled:opacity-30 disabled:cursor-not-allowed"
         >
           Next <ChevronRight size={13} />
@@ -99,7 +99,7 @@ function SkeletonColumn() {
   return (
     <div className="space-y-3">
       {Array.from({ length: 3 }).map((_, i) => (
-        <div key={i} className="rounded-xl bg-gray-900 border border-gray-800 p-4 space-y-3">
+        <div key={i} className="rounded-[10px] bg-[var(--c-bg-surface)] border border-[var(--c-border)] p-4 space-y-3">
           <div className="flex gap-3">
             <Skeleton className="h-3 w-16" />
             <Skeleton className="h-3 w-24" />
@@ -192,7 +192,7 @@ export default function ReviewQueue() {
 
       {/* ── Error ── */}
       {error && (
-        <div className="rounded-xl bg-red-950/30 border border-red-800 px-5 py-4 mb-6">
+        <div className="rounded-[10px] bg-red-950/30 border border-red-800 px-5 py-4 mb-6">
           <p className="text-sm text-red-400">Failed to load review queue.</p>
         </div>
       )}
@@ -228,8 +228,8 @@ export default function ReviewQueue() {
             {isLoading ? (
               <SkeletonColumn />
             ) : allMigrations.length === 0 ? (
-              <div className="flex-1 flex items-center justify-center rounded-xl
-                              border border-gray-800 bg-gray-900/30">
+              <div className="flex-1 flex items-center justify-center rounded-[10px]
+                              border border-[var(--c-border)] bg-[color-mix(in_srgb,var(--c-bg-surface)_30%,transparent)]">
                 <p className="text-sm text-gray-600">No pending migrations</p>
               </div>
             ) : (
@@ -281,8 +281,8 @@ export default function ReviewQueue() {
             {isLoading ? (
               <SkeletonColumn />
             ) : allDLQ.length === 0 ? (
-              <div className="flex-1 flex items-center justify-center rounded-xl
-                              border border-gray-800 bg-gray-900/30">
+              <div className="flex-1 flex items-center justify-center rounded-[10px]
+                              border border-[var(--c-border)] bg-[color-mix(in_srgb,var(--c-bg-surface)_30%,transparent)]">
                 <p className="text-sm text-gray-600">No unresolved DLQ entries</p>
               </div>
             ) : (
@@ -342,7 +342,7 @@ interface MigrationCardProps {
 
 function MigrationCard({ migration: m, onApprove, onReject }: MigrationCardProps) {
   return (
-    <li className="rounded-xl bg-gray-900 border border-amber-900/40 overflow-hidden">
+    <li className="rounded-[10px] bg-[var(--c-bg-surface)] border border-amber-900/40 overflow-hidden">
       {/* Top bar */}
       <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 border-b border-gray-800">
         <span
@@ -426,7 +426,7 @@ function DLQCard({ entry, onResolve }: DLQCardProps) {
   const [showTrace, setShowTrace] = useState(false)
 
   return (
-    <li className="rounded-xl bg-gray-900 border border-red-900/40 overflow-hidden">
+    <li className="rounded-[10px] bg-[var(--c-bg-surface)] border border-red-900/40 overflow-hidden">
       {/* Top bar */}
       <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 border-b border-gray-800">
         <span
@@ -510,9 +510,9 @@ function DLQCard({ entry, onResolve }: DLQCardProps) {
         <div className="flex gap-2 pt-0.5">
           <button
             onClick={onResolve}
-            className="flex items-center gap-1.5 rounded-lg bg-indigo-700/30 border border-indigo-700
+            className="flex items-center gap-1.5 rounded-lg bg-[color-mix(in_srgb,var(--c-accent)_30%,transparent)] border border-[var(--c-accent)]
                        px-3 py-1.5 text-xs font-medium text-indigo-300
-                       hover:bg-indigo-700/50 transition-colors"
+                       hover:bg-[color-mix(in_srgb,var(--c-accent)_50%,transparent)] transition-colors"
           >
             <AlertTriangle size={12} /> Mark Resolved
           </button>
