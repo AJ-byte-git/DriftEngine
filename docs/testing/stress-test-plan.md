@@ -41,7 +41,7 @@ App container may show Docker healthcheck `unhealthy` due to missing `curl` in s
 ```bash
 # Edit .env — change STALE_COLUMN_THRESHOLD from 100 to 20
 # Then restart the app container
-docker compose restart app
+docker compose restart app worker
 sleep 5
 curl -s http://localhost:8000/health
 ```
@@ -91,7 +91,7 @@ If any count is non-zero — previous test run data exists. Report to developer 
 Start capturing Docker logs to files before the first payload. Run these in the background:
 
 ```bash
-docker compose logs -f app > logs/stress_app.log 2>&1 &
+docker compose logs -f app worker > logs/stress_app.log 2>&1 &
 docker compose logs -f db > logs/stress_db.log 2>&1 &
 ```
 
@@ -155,7 +155,7 @@ Payload N | Table | Latency: Xms | Status: SUCCESS/DLQ/PENDING_REVIEW | Drift: N
 Measure latency as wall clock time from curl send to response received:
 
 ```bash
-time curl -s -X POST http://localhost:8000/ingest \
+time curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{...}' | python3 -m json.tool
 ```
@@ -184,7 +184,7 @@ Aggregate metrics to compute at end of run:
 ### Payload 1 — tenants, Stackline Analytics (NO_DRIFT)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -211,7 +211,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 2 — tenants, Loopkit (NO_DRIFT)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -238,7 +238,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 3 — tenants, Ferrovane Systems (NO_DRIFT)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -265,7 +265,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 4 — tenants, Meridian Health Tech (NO_DRIFT)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -292,7 +292,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 5 — tenants, Nuvostra (NO_DRIFT)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -322,7 +322,7 @@ Send one owner-role user per tenant. Use user IDs: 1 (Priya Sundaram, tenant 1),
 
 **Payload 6 — Priya Sundaram:**
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -344,7 +344,7 @@ curl -s -X POST http://localhost:8000/ingest \
 
 **Payload 7 — Marcus Osei:**
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -366,7 +366,7 @@ curl -s -X POST http://localhost:8000/ingest \
 
 **Payload 8 — Elke Hartmann:**
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -388,7 +388,7 @@ curl -s -X POST http://localhost:8000/ingest \
 
 **Payload 9 — Sandra Obi:**
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -410,7 +410,7 @@ curl -s -X POST http://localhost:8000/ingest \
 
 **Payload 10 — Charlotte Finch:**
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -437,7 +437,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 11 — subscriptions, bootstrap (Stackline)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "subscriptions",
@@ -461,7 +461,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 12 — subscriptions, Loopkit
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "subscriptions",
@@ -485,7 +485,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 13 — subscriptions, Nuvostra
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "subscriptions",
@@ -509,7 +509,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 14 — events, bootstrap
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "events",
@@ -530,7 +530,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 15 — invoices, bootstrap
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "invoices",
@@ -599,7 +599,7 @@ sleep 10
 ### Payload 16 — tenants, website_url widening (TYPE_WIDENING)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -635,7 +635,7 @@ docker compose exec -T db psql -U postgres -d etl_db \
 ### Payload 17 — tenants, employee_count widening (TYPE_WIDENING)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -662,7 +662,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 18 — users, email widening (TYPE_WIDENING)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -690,7 +690,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 19 — users, login_count widening (TYPE_WIDENING)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -742,7 +742,7 @@ docker compose exec -T db psql -U postgres -d etl_db \
 ### Payload 20 — tenants, stripe_customer_id (NEW_SCALAR)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -767,7 +767,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 21 — tenants, trial_ends_at (NEW_SCALAR, Layer 1)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -792,7 +792,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 22 — users, avatar_url (NEW_SCALAR, Layer 1)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -819,7 +819,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 23 — users, last_ip_address (NEW_SCALAR, no Layer 1)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -846,7 +846,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 24 — users, mfa_enabled (NEW_SCALAR, BOOLEAN)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -875,7 +875,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 25 — subscriptions, cancelled_at + cancellation_reason (NEW_SCALAR)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "subscriptions",
@@ -901,7 +901,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 26 — events, session_id + ip_address + platform (NEW_SCALAR)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "events",
@@ -925,7 +925,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 27 — invoices, paid_at + payment_method (NEW_SCALAR)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "invoices",
@@ -954,7 +954,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 28 — tenants, metadata JSONB (NEW_NESTED, LLM)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -992,7 +992,7 @@ docker compose exec -T db psql -U postgres -d etl_db \
 ### Payload 29 — events, properties JSONB (NEW_NESTED, LLM)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "events",
@@ -1024,7 +1024,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 30 — users, preferences JSONB (NEW_NESTED, LLM)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -1060,7 +1060,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 31 — subscriptions, plan_features JSONB (NEW_NESTED, LLM)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "subscriptions",
@@ -1093,7 +1093,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 32 — invoices, amount_due type conflict (TYPE_CONFLICT, LLM)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "invoices",
@@ -1116,7 +1116,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 33 — subscriptions, plan_amount type conflict (TYPE_CONFLICT, LLM)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "subscriptions",
@@ -1212,7 +1212,7 @@ sleep 10
 ### Payload 34 — events, minimal payload (NULL binding test)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "events",
@@ -1231,7 +1231,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 35 — tenants, extremely long website_url (large value INSERT)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -1258,7 +1258,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 36 — users, duplicate email (CONSTRAINT_VIOLATION → DLQ bypass)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -1293,7 +1293,7 @@ docker compose exec -T db psql -U postgres -d etl_db \
 ### Payload 37 — invoices, explicit null amount_due (NULL on NUMERIC column)
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "invoices",
@@ -1316,7 +1316,7 @@ curl -s -X POST http://localhost:8000/ingest \
 ### Payload 38 — events, deeply nested properties into existing JSONB column
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "events",
@@ -1363,52 +1363,52 @@ START_TIME=$(date +%s%N)
 Fire all 10 simultaneously:
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table":"subscriptions","payload":{"id":6,"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","discount_code":"ENTERPRISE10"}}' \
   > /tmp/concurrent_1.json &
 
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table":"subscriptions","payload":{"id":7,"tenant_id":2,"plan_name":"Growth Monthly","status":"active","billing_cycle":"monthly","plan_amount":299.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","trial_extended_at":"2026-02-01T00:00:00Z"}}' \
   > /tmp/concurrent_2.json &
 
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table":"subscriptions","payload":{"id":8,"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","mrr_amount":249.00}}' \
   > /tmp/concurrent_3.json &
 
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table":"subscriptions","payload":{"id":9,"tenant_id":4,"plan_name":"Enterprise Plus","status":"cancelled","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2022-07-20T00:00:00Z","renews_at":"2026-07-20T00:00:00Z","churned_at":"2026-02-28T00:00:00Z"}}' \
   > /tmp/concurrent_4.json &
 
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table":"subscriptions","payload":{"id":10,"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","referral_source":"partner_channel"}}' \
   > /tmp/concurrent_5.json &
 
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table":"subscriptions","payload":{"id":11,"tenant_id":2,"plan_name":"Growth Monthly","status":"active","billing_cycle":"monthly","plan_amount":299.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","contract_url":"https://contracts.loopkit.example/sub_growth_2026.pdf"}}' \
   > /tmp/concurrent_6.json &
 
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table":"subscriptions","payload":{"id":12,"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","auto_renew":true}}' \
   > /tmp/concurrent_7.json &
 
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table":"subscriptions","payload":{"id":13,"tenant_id":3,"plan_name":"Starter Monthly","status":"active","billing_cycle":"monthly","plan_amount":49.00,"started_at":"2025-09-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","next_invoice_at":"2026-04-01T00:00:00Z"}}' \
   > /tmp/concurrent_8.json &
 
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table":"subscriptions","payload":{"id":14,"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","seat_count":500}}' \
   > /tmp/concurrent_9.json &
 
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table":"subscriptions","payload":{"id":15,"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","notes":"Auto-upgraded from monthly. Customer requested annual lock-in."}}' \
   > /tmp/concurrent_10.json &
@@ -1499,7 +1499,7 @@ sleep 10
 
 ### Payload 47:
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -1520,7 +1520,7 @@ curl -s -X POST http://localhost:8000/ingest \
 
 ### Payload 48:
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "tenants",
@@ -1544,7 +1544,7 @@ curl -s -X POST http://localhost:8000/ingest \
 
 ### Payload 49:
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",
@@ -1568,7 +1568,7 @@ curl -s -X POST http://localhost:8000/ingest \
 
 ### Payload 50:
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "users",

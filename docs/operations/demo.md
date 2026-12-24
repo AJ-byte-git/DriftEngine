@@ -834,7 +834,7 @@ All payloads can also be sent directly from terminal without the UI:
 curl -s http://localhost:8000/dashboard/health | python3 -m json.tool
 
 # Send a payload
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{"table": "events", "payload": {"user_id": 1, "tenant_id": 1, "event_type": "demo", "occurred_at": "2026-09-24T20:00:00Z", "session_id": 1, "ip_address": "127.0.0.1", "platform": "web"}}' \
   | python3 -m json.tool

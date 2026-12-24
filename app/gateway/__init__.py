@@ -1,7 +1,7 @@
 """
 app/gateway
 ───────────
-Gateway checks that run in ``POST /ingest`` before the per-table FCFS lock
+Gateway checks that run in ``POST /ingest`` and ``/ingest/sync`` before the job is enqueued
 (docs/extended-features/plan.md § Layer 2):
 
     rate_limiter   — 429 + Retry-After per source_id
@@ -10,7 +10,7 @@ Gateway checks that run in ``POST /ingest`` before the per-table FCFS lock
 
 Redis is not on the critical write path (plan.md CAP table): every check here
 **fails open** when Redis is unreachable — the request is let through and a
-rate-limited WARNING is logged.
+rate-limited WARNING is logged.  Enqueueing (``app.queue.jobs``) does not fail open.
 """
 
 from __future__ import annotations

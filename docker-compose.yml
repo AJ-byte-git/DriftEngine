@@ -72,7 +72,8 @@ services:
       retries: 10
       start_period: 5s
 
-  app:
+  app:                  # HTTP API; only enqueues jobs
+    image: driftengine-app
     build:
       context: .
       dockerfile: Dockerfile
@@ -100,6 +101,39 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  worker:               # runs the graph: WORKER_COUNT asyncio workers, one Redis stream each
+    # Same image as `app`; the repeated build section only lets either service build it.
+    image: driftengine-app
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "app.workers.worker_manager"]
+    restart: unless-stopped
+    # Longer than WORKER_SHUTDOWN_GRACE_S (30), so running jobs can finish.
+    stop_grace_period: 45s
+    env_file:
+      - .env
+    environment:
+      POSTGRES_DSN: postgresql+psycopg://${POSTGRES_USER:-etl_user}:${POSTGRES_PASSWORD:-etl_pass}@db:5432/${POSTGRES_DB:-etl_db}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./app:/app/app
+    networks:
+      - backend
+      - observability
+    healthcheck:
+      # The manager touches this file every 5 s while all its workers are alive.
+      test: ["CMD", "python3", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/driftengine-worker.alive') > 30)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   prometheus:
     image: prom/prometheus:v3.13.5
@@ -140,8 +174,8 @@ services:
       start_period: 20s
 
 networks:
-  backend:      # db, redis, app
-  observability: # app, prometheus, grafana
+  backend:      # db, redis, app, worker
+  observability: # app, worker, prometheus, grafana
 
 volumes:
   pgdata:

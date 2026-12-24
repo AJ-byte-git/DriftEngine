@@ -189,6 +189,29 @@ Supersedes the formula in A5: `queue_depth = Σ (lag + pending)` over the worker
 `drift-workers` group. `XLEN + XPENDING` double-counts every delivered-but-not-yet-deleted entry. Stream and group names live
 in `app/queue/streams.py`.
 
+**A12 — Phase 3 as built (2026-12-24).**
+- *Names.* Streams are `ingestion_jobs:worker-{i}`, all with consumer group `drift-workers`, created with
+  `XGROUP CREATE … MKSTREAM`. The app and the worker must use the same `WORKER_COUNT`; drain the queue before changing it,
+  because a new value maps tables to different streams.
+- *Bounded streams.* ACK is `XACK` + `XDEL` in one transaction, so a stream holds only queued and running jobs. There is no
+  `MAXLEN`, which could drop a job nobody has processed.
+- *`DB_UNAVAILABLE` re-queue.* One Lua script ACKs the entry and adds the job to a sorted set, `ingestion_jobs:worker-{i}:delayed`,
+  due 30s later; the worker moves due jobs back to its stream. The job is always in one of the two, and the worker keeps
+  processing other jobs. Delayed jobs are not in `lag + pending`; they are reported separately and count towards
+  `MAX_QUEUE_DEPTH`, so an outage cannot make admission unbounded.
+- *PEL reclaim* is done by the worker itself, between jobs, and the job runs in place (no re-queue, status stays `RUNNING`).
+  A running job refreshes its entry every 15s (`XCLAIM … JUSTID`), so it is never reclaimed however long an LLM call takes.
+  A job may be reclaimed 3 times; the next time it is `CRASHED`.
+- *Stream lease.* `ingestion_jobs:worker-{i}:lease` allows one consuming process per stream. A second worker process waits.
+- *No second run after an outcome.* The worker saves a checkpoint as soon as the graph has an outcome, before `memory_node`.
+  A reclaimed job that has a terminal result or a checkpoint only gets its bookkeeping finished.
+  **Remaining window:** the process dies between the commit of the row INSERT (or DLQ row) and the checkpoint write, one Redis
+  round trip later, or Redis is unreachable at that moment and the process then dies. The row is then written twice.
+  Closing it needs the `job_id` stored in the same transaction as the INSERT.
+- *Enqueue does not fail open.* If Redis does not confirm the job, both ingest routes return 503 with the `job_id`.
+- *Unhandled graph exception* → `CRASHED` at once, not re-run: its writes are unknown.
+- *Idempotency* records hold the `job_id`, not a response; see Layer 2, Part B.
+
 ---
 
 ## Infrastructure: 3-Database Model
@@ -231,11 +254,15 @@ in `app/queue/streams.py`.
 | Key Pattern | Purpose | TTL |
 |---|---|---|
 | `idempotency:ddl:{sha256(source_id, target_table, drift_fingerprint)}` | DDL dedup — cached `DDLProposal` list, written after the DDL commits | 1 hour (`IDEMPOTENCY_DDL_TTL_S`) |
-| `idempotency:req:{source_id}:{client_supplied_key}` | Request retry dedup — client-supplied `X-Idempotency-Key`, **scoped per source**. Holds an `in_flight` marker, then the `complete` response | 5 min while in flight (`IDEMPOTENCY_INFLIGHT_TTL_S`), 24 hours once complete (`IDEMPOTENCY_REQ_TTL_S`) |
+| `idempotency:req:{source_id}:{client_supplied_key}` | Request retry dedup — client-supplied `X-Idempotency-Key`, **scoped per source**. Holds an `in_flight` marker, then the `job_id` | 5 min while in flight (`IDEMPOTENCY_INFLIGHT_TTL_S`), 24 hours once enqueued (`IDEMPOTENCY_REQ_TTL_S`) |
 | `ratelimit:{source_id}:m:{epoch_minute}` | Fixed-window counter, 100 requests / minute per source | `EXPIREAT` the end of that minute |
 | `ratelimit:{source_id}:b:{epoch_10s_bucket}` | Fixed-window counter, 20 requests / 10 s burst per source | `EXPIREAT` the end of that 10 s bucket |
-| `ingestion_jobs:{worker_id}` | Redis Stream — one per worker, each with its own consumer group | No TTL (trimmed by `MAXLEN`) |
-| `job:{job_id}:status` | Job state (PENDING/RUNNING/SUCCESS/FAILED/CRASHED) | 48 hours |
+| `ingestion_jobs:worker-{i}` | Redis Stream — one per worker, consumer group `drift-workers` | No TTL (entries deleted on ACK) |
+| `ingestion_jobs:worker-{i}:delayed` | Sorted set of jobs waiting for their `DB_UNAVAILABLE` retry, score = due time | No TTL |
+| `ingestion_jobs:worker-{i}:lease` | Owner token of the process consuming the stream | 45 seconds, renewed while alive |
+| `job:{job_id}:status` | Job state (PENDING/RUNNING/SUCCESS/FAILED/CRASHED) | 48 hours (`JOB_TTL_S`) |
+| `job:{job_id}:meta` | Hash: source, table, timestamps, worker, attempt | 48 hours |
+| `job:{job_id}:checkpoint` | Outcome saved before `memory_node`; deleted when the job finishes | 48 hours |
 | `job:{job_id}:progress` | `current_node` + per-node progress, written by the worker while streaming the graph | 48 hours |
 | `job:{job_id}:result` | Final job result payload (includes the `trace_*` fields) | 48 hours |
 | `schema_cache:{table_name}` | Hot schema snapshot (column name → PG type) | 30 seconds |
@@ -325,7 +352,7 @@ Where `drift_fingerprint` is computed from the detected drift items — not the 
 
 **Mechanism:** Client sends `X-Idempotency-Key: <uuid>` header on the original request and any retries. Server caches the job result against this key.
 
-**Flow (Phase 2, synchronous `/ingest`):**
+**Flow (Phase 2, synchronous `/ingest` — superseded by Phase 3 below):**
 1. Check `X-Idempotency-Key` header — if absent, skip (non-idempotent request). It must be 1–255 printable ASCII characters (HTTP 400 otherwise)
 2. Atomically claim `idempotency:req:{source_id}:{key}` with `SET … NX EX 300` and an `in_flight` marker that carries the request hash (`sha256` of `source_id` + `table` + `payload`, sorted-key JSON)
 3. If the key already exists:
@@ -335,7 +362,13 @@ Where `drift_fingerprint` is computed from the detected drift items — not the 
 4. After the graph runs, store `{state: complete, req_hash, status_code, body}` (TTL: 24 hours). `DB_UNAVAILABLE` results and 5xx are **not** stored — the marker is deleted so the client can retry. An exception or a rejection after the claim (e.g. backpressure 503) also deletes the marker
 5. Redis unreachable → dedup is skipped (fail-open)
 
-In Phase 3 the stored value becomes `{job_id, status, result}` and the first response is `202`.
+**Flow (Phase 3, as built):** the enqueue script replaces the marker with `{state: enqueued, req_hash, job_id}` (TTL 24 hours),
+atomically with the job itself. `POST /ingest` and `POST /ingest/sync` share keys; a replay refers to the same job, each
+route answers in its own shape, and both add `Idempotent-Replayed: true`.
+- same key while the first request is still being enqueued → **409** + `Retry-After: 1`
+- different request hash → **422**
+- the job is `CRASHED` → the key is claimed again and a new job is created
+- request rejected before the enqueue (503) → the marker is deleted
 
 **Why client-supplied:** The server cannot know whether two identical payloads are a retry of the same business event or two separate events. Only the client knows. This matches the standard used by Stripe, Braintree, and other production APIs.
 
@@ -391,8 +424,8 @@ RUNNING   → worker claims job via XREADGROUP on its own stream, sets job:{id}:
             streams the graph (compiled.astream) and writes current_node to job:{id}:progress
 SUCCESS   → graph completes, worker writes result, ACKs stream entry
 FAILED    → graph terminal_status DLQ or PENDING_REVIEW, worker writes result, ACKs
-PENDING   → graph ended with DB_UNAVAILABLE: worker ACKs, sets status back to PENDING and
-            re-queues the job after 30s (attempt counter carried in the new stream entry)
+PENDING   → graph ended with DB_UNAVAILABLE: worker atomically ACKs, sets status back to PENDING and
+            schedules the job for 30s later (attempt counter carried in the new stream entry)
 CRASHED   → (a) DB_UNAVAILABLE on the 3rd attempt, or (b) worker dies and the PEL entry has been
             reclaimed 3 times (each reclaim by the same worker's stream after the 60s timeout)
 ```
@@ -421,7 +454,7 @@ CRASHED   → (a) DB_UNAVAILABLE on the 3rd attempt, or (b) worker dies and the 
 
 **`app/workers/worker_manager.py`**
 - Runs in the separate `worker` compose service (same image as `app`; see Docker Compose topology). The `app` service only enqueues
-- Spawns N workers on startup as asyncio tasks (configurable via `WORKER_COUNT` env var, default 3) and creates each worker's stream + consumer group
+- Spawns N workers on startup as asyncio tasks (configurable via `WORKER_COUNT` env var, default 4) and creates each worker's stream + consumer group
 - Health-checks each worker coroutine
 - Restarts crashed workers
 
@@ -461,22 +494,22 @@ The existing system serializes schema migrations using a per-table `asyncio.Lock
 **How it works:**
 
 ```python
-# worker_manager.py — at startup
+# app/queue/streams.py — shared by the app and the worker
 def assign_worker(target_table: str, worker_count: int) -> int:
     # Consistent hash: table name → worker index
     return int(hashlib.md5(target_table.encode()).hexdigest(), 16) % worker_count
 
 # When enqueuing a job, pick the destination stream by consistent hash:
 worker_id = assign_worker(target_table, WORKER_COUNT)
-await redis.xadd(f"ingestion_jobs:{worker_id}", {"job_id": ..., "target_table": ..., "attempt": 1})
+await redis.xadd(worker_stream_name(worker_id), {"job_id": ..., "target_table": ..., "attempt": 1})
 
 # Each worker reads ONLY its own stream, with that stream's own consumer group:
-# XREADGROUP GROUP graph_workers:{worker_id} worker_{worker_id} STREAMS ingestion_jobs:{worker_id} >
+# XREADGROUP GROUP drift-workers worker-{i} STREAMS ingestion_jobs:worker-{i} >
 ```
 
 **Why one stream per worker:** `XREADGROUP` cannot filter entries by a field value — a single shared stream with a `worker_id` field would deliver entries to whichever consumer asked next, silently breaking table ownership. Physical separation (one stream, one consumer group, one consumer per worker) makes the ownership contract structural rather than conventional.
 
-**Worker startup:** `worker_manager.py` (in the `worker` compose service) spawns `WORKER_COUNT` workers (default 3). Each worker is assigned an index (0, 1, 2), creates/attaches to its stream `ingestion_jobs:{index}` and consumer group, and reads nothing else.
+**Worker startup:** `worker_manager.py` (in the `worker` compose service) spawns `WORKER_COUNT` workers (default 4). Each worker is assigned an index (0, 1, 2, 3), creates/attaches to its stream `ingestion_jobs:worker-{index}` and consumer group, and reads nothing else.
 
 **Behaviour on worker crash:** PEL reclaim (`XAUTOCLAIM`) is performed **within the same stream** — a job is never moved to another worker's stream. `worker_manager.py` restarts the crashed worker before reclaiming its PEL entries, ensuring the table ownership contract is maintained during recovery.
 
@@ -758,8 +791,8 @@ Before any graph execution:
 
 If a worker dies mid-job:
 - Redis Stream PEL holds the unclaimed message
-- `worker_manager.py` reclaims PEL entries older than 60s **within the same worker stream** and re-queues them
-- Job status transitions: `RUNNING → PENDING` on reclaim
+- `worker_manager.py` restarts the worker, which then reclaims PEL entries idle for 60s **from its own stream** and runs them in place (A12)
+- Job status stays `RUNNING` until the reclaimed run ends
 - Max reclaim attempts: 3 (after that → `CRASHED` status, manual intervention)
 
 ### Retry with Exponential Backoff
@@ -969,7 +1002,7 @@ Volumes:
 |---|---|---|
 | Primary DB unreachable | Graph ends `DB_UNAVAILABLE`; job set back to PENDING and re-queued after 30s (3 attempts, then CRASHED); graph does not execute | Connectivity guard fires — schema state must be authoritative before migration |
 | Replica unreachable | Read endpoints return 503 | Dashboard reads refused rather than served stale |
-| Redis unreachable | Rate limiter bypassed (fail open), idempotency skipped, circuit breaker state lost | Redis is not on the critical write path; schema writes still go to primary |
+| Redis unreachable | `/ingest` and `/ingest/sync` return 503 (nothing can be enqueued); circuit breakers behave as CLOSED | A job is never accepted without being queued |
 | LLM provider unreachable | Circuit breaker OPEN, affected jobs DLQ'd | Availability of LLM path sacrificed; system continues for rule-based paths |
 | Partial network partition | Connectivity guard detects unreachable primary → jobs queue; consistent hashing prevents concurrent DDL on same table across workers | No split-brain schema migrations |
 
@@ -1005,16 +1038,16 @@ Volumes:
 - [x] Settings, `app/queue/streams.py` (stream + group names shared with Phase 3), tests (`test_ingestion.py`, `test_gateway.py`, `test_ingest_route.py`)
 
 ### Phase 3 — Async Worker Queue (Week 2)
-- [ ] `app/workers/graph_worker.py`
-- [ ] `app/workers/worker_manager.py` — consistent hashing assignment + worker spawn
-- [ ] Separate `worker` compose service (same image) running `worker_manager` with `WORKER_COUNT` asyncio tasks; `app` only enqueues
-- [ ] One Redis stream per worker (`ingestion_jobs:{worker_id}`), each with its own consumer group; enqueue picks the stream by consistent hash
-- [ ] Workers run the graph via `compiled.astream()` and write `current_node` / per-node progress to `job:{id}:progress`
-- [ ] `queue_depth` derived as `lag + pending` across worker streams (A11; no `INCR`/`DECR` counter); `GET /queue/depth`
-- [ ] `GET /jobs/{job_id}` (returns `current_node`) and `GET /jobs/{job_id}/result` endpoints
-- [ ] `POST /ingest` → 202 + `job_id`; add `POST /ingest/sync` (today's response shape incl. `trace_*`); worker stores the same `trace_*` serialisation in the job result
-- [ ] `DB_UNAVAILABLE` handling: set job `PENDING`, re-queue after 30s, `CRASHED` after 3 attempts
-- [ ] Worker crash recovery (PEL reclaim within the same stream → restart crashed worker first, then reclaim)
+- [x] `app/workers/graph_worker.py`
+- [x] `app/workers/worker_manager.py` — consistent hashing assignment + worker spawn
+- [x] Separate `worker` compose service (same image) running `worker_manager` with `WORKER_COUNT` asyncio tasks; `app` only enqueues
+- [x] One Redis stream per worker (`ingestion_jobs:{worker_id}`), each with its own consumer group; enqueue picks the stream by consistent hash
+- [x] Workers run the graph via `compiled.astream()` and write `current_node` / per-node progress to `job:{id}:progress`
+- [x] `queue_depth` derived as `lag + pending` across worker streams (A11; no `INCR`/`DECR` counter); `GET /queue/depth`
+- [x] `GET /jobs/{job_id}` (returns `current_node`) and `GET /jobs/{job_id}/result` endpoints
+- [x] `POST /ingest` → 202 + `job_id`; add `POST /ingest/sync` (today's response shape incl. `trace_*`); worker stores the same `trace_*` serialisation in the job result
+- [x] `DB_UNAVAILABLE` handling: set job `PENDING`, re-queue after 30s, `CRASHED` after 3 attempts
+- [x] Worker crash recovery (PEL reclaim within the same stream → restart crashed worker first, then reclaim)
 
 ### Phase 4 — Resilience Layer (Week 2–3)
 - [x] `app/resilience/circuit_breaker.py` (Redis-backed state)

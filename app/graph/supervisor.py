@@ -25,7 +25,7 @@ every other node are skipped, so nothing is written.
 The supervisor is implemented as conditional edge functions — not as a separate
 agent node.  No LLM or DB calls are made here.
 
-Compiled graph is exported as `compiled` and imported by app/main.py.
+Compiled graph is exported as `compiled` and imported by app/workers/graph_worker.py only.
 """
 
 import logging
@@ -300,5 +300,5 @@ def build_graph() -> StateGraph:
 
 
 # ── Compiled graph (module-level singleton) ───────────────────────────────────
-# Imported by app/main.py in Phase 11.1.
+# Imported by app/workers/graph_worker.py.
 compiled = build_graph().compile()

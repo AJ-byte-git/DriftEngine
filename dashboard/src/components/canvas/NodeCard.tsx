@@ -22,7 +22,7 @@ const STATE_STYLES: Record<NodeVisualState, StateStyle> = {
     sublabel: 'text-[var(--c-text-primary)]',
   },
   visited: {
-    box: 'bg-[var(--c-bg-node-visited)] border border-[var(--c-border-node)]/50',
+    box: 'bg-[var(--c-bg-node-visited)] border border-[color:color-mix(in_srgb,var(--c-border-node)_50%,transparent)]',
     label: 'text-[var(--c-text-disabled)]',
     sublabel: 'text-[var(--c-text-disabled)]',
   },
@@ -32,7 +32,7 @@ const STATE_STYLES: Record<NodeVisualState, StateStyle> = {
     sublabel: 'text-red-300',
   },
   selected: {
-    box: 'bg-[var(--c-bg-node-idle)] border-2 border-[var(--c-border-node-selected)]',
+    box: 'bg-[var(--c-bg-node-idle)] border-2 border-[var(--c-selection)]',
     label: 'text-[var(--c-text-primary)]',
     sublabel: 'text-[var(--c-text-secondary)]',
   },
@@ -52,8 +52,14 @@ const HANDLE_STYLE = {
 
 /**
  * Shared body of the four canvas node types (agent doc §4.2): 180 × 72, 10 px
- * radius, 20 px icon, 14 px label, 11 px sublabel, one invisible target handle
- * on top and one invisible source handle on the bottom.
+ * radius, 20 px icon, 14 px label, 11 px sublabel.
+ *
+ * Handle convention (all invisible, none connectable): the DEFAULT target is on
+ * the Left and the DEFAULT source on the Right (no id), so the main flow reads
+ * left → right. Edges that leave or enter from above or below use the extra
+ * handles `t-top`, `t-bottom`, `s-top`, `s-bottom` (see `TargetHandleId` /
+ * `SourceHandleId`). The default handles are rendered first: an edge without a
+ * handle id resolves to the first handle of its type.
  */
 export default function NodeCard({ data }: { data: CanvasNodeData }): JSX.Element {
   const Icon = resolveCanvasIcon(data.icon)
@@ -61,9 +67,15 @@ export default function NodeCard({ data }: { data: CanvasNodeData }): JSX.Elemen
 
   return (
     <div
+      title={data.tooltip}
       className={`box-border flex h-[72px] w-[180px] items-center gap-3 rounded-[10px] px-3 ${style.box}`}
     >
-      <Handle type="target" position={Position.Top} isConnectable={false} style={HANDLE_STYLE} />
+      <Handle type="target" position={Position.Left} isConnectable={false} style={HANDLE_STYLE} />
+      <Handle type="source" position={Position.Right} isConnectable={false} style={HANDLE_STYLE} />
+      <Handle id="t-top" type="target" position={Position.Top} isConnectable={false} style={HANDLE_STYLE} />
+      <Handle id="t-bottom" type="target" position={Position.Bottom} isConnectable={false} style={HANDLE_STYLE} />
+      <Handle id="s-top" type="source" position={Position.Top} isConnectable={false} style={HANDLE_STYLE} />
+      <Handle id="s-bottom" type="source" position={Position.Bottom} isConnectable={false} style={HANDLE_STYLE} />
       <Icon size={20} className={`shrink-0 ${style.sublabel}`} aria-hidden="true" />
       <div className="min-w-0">
         <div className={`truncate text-[14px] font-semibold leading-tight ${style.label}`}>
@@ -73,7 +85,6 @@ export default function NodeCard({ data }: { data: CanvasNodeData }): JSX.Elemen
           {data.sublabel}
         </div>
       </div>
-      <Handle type="source" position={Position.Bottom} isConnectable={false} style={HANDLE_STYLE} />
     </div>
   )
 }

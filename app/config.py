@@ -9,6 +9,7 @@ os.environ directly and never with hardcoded values.
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -93,12 +94,34 @@ class Settings(BaseSettings):
     idempotency_ddl_ttl_s: int = 3600
     # Backpressure (app/gateway/backpressure.py): queue depth above this → 503.
     max_queue_depth: int = 500
-    # Number of worker streams (app/queue/streams.py).  B3 spawns this many workers.
-    worker_count: int = 4
+    # Number of worker streams (app/queue/streams.py) = asyncio workers in the worker
+    # process.  Must be the same for the app and the worker; drain before changing it.
+    worker_count: int = Field(default=4, ge=1)
     # Ingestion adapters (app/ingestion/source_router.py): JSON map of
     # source_id -> adapter name.  Sources not listed use "flat_json".
     # Example: SOURCE_ADAPTERS={"crm":"nested_json","iot":"key_value"}
     source_adapters: dict[str, Literal["flat_json", "nested_json", "key_value"]] = {}
+
+    # ── Job queue and workers (Phase 3) ───────────────────────────────────────
+    # TTL of job:{id}:* keys.  Must outlive idempotency_req_ttl_s.
+    job_ttl_s: int = 172800
+    # POST /ingest/sync gives up waiting after this long (the job keeps running).
+    # Kept below the dashboard's 120 s HTTP timeout.
+    ingest_sync_timeout_s: float = 110.0
+    # DB_UNAVAILABLE: re-queue after this delay; CRASHED once this many attempts failed.
+    job_requeue_delay_s: float = 30.0
+    job_max_attempts: int = 3
+    # Crash recovery: a pending entry idle this long is reclaimed, at most this many times.
+    job_reclaim_idle_s: float = 60.0
+    job_max_reclaims: int = 3
+    # A running job refreshes its entry and the stream lease this often.  Keep it at
+    # or below a quarter of job_reclaim_idle_s.
+    worker_heartbeat_s: float = 15.0
+    # On SIGTERM, running jobs get this long to finish before they are abandoned
+    # (and reclaimed after the restart).
+    worker_shutdown_grace_s: float = 30.0
+    # Touched while every worker is alive; read by the container healthcheck.
+    worker_alive_file: str = "/tmp/driftengine-worker.alive"
 
     @property
     def effective_replica_dsn(self) -> str:

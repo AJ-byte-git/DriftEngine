@@ -186,6 +186,10 @@ _BOOTSTRAP_STEPS: list[tuple[str, str]] = [
 ]
 
 
+# Arbitrary constant: advisory lock key for the bootstrap transaction.
+_BOOTSTRAP_LOCK_ID = 727_433_001
+
+
 async def bootstrap_metadata_tables(conn: AsyncConnection) -> None:
     """Run all system-table bootstrap DDL against the supplied connection.
 
@@ -200,6 +204,9 @@ async def bootstrap_metadata_tables(conn: AsyncConnection) -> None:
     logger.info("Bootstrapping system metadata tables.")
 
     async with conn.transaction():
+        # The app and the worker both bootstrap at startup.  CREATE ... IF NOT EXISTS
+        # is not safe against a concurrent identical CREATE, so take turns.
+        await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_BOOTSTRAP_LOCK_ID,))
         for label, ddl in _BOOTSTRAP_STEPS:
             logger.debug("Bootstrap step: %s", label)
             await conn.execute(ddl)

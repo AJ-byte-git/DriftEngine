@@ -17,22 +17,25 @@ characters, otherwise HTTP 400.  The request hash is
 ::
 
     first request   SET key {"state":"in_flight","req_hash":…,"token":…} NX EX inflight_ttl
+    enqueued        {"state":"enqueued","req_hash":…,"job_id":…}  EX req_ttl
     ───────────────────────────────────────────────────────────────────────────────────────
-    marker in flight                        → 409 + Retry-After: 1   (duplicate while running)
-    complete, same hash                     → replay: 200, stored body, Idempotent-Replayed: true
-    complete, different hash                → 422  (key reused with a different request)
+    marker in flight                        → 409 + Retry-After: 1   (still being enqueued)
+    enqueued, same hash                     → replay: the same job_id
+    enqueued, different hash                → 422  (key reused with a different request)
+    enqueued, same hash, job is CRASHED     → the key is claimed again and a new job runs
 
-    graph finished  → {"state":"complete","req_hash":…,"status_code":…,"body":…}  EX req_ttl
-                      **not stored** for DB_UNAVAILABLE results or any 5xx: the in-flight
-                      marker is deleted instead, so the client's retry runs again.
-    graph raised    → marker deleted, exception re-raised by the caller (``release``)
+The record holds only the **job_id**, never a response body, so ``/ingest`` and
+``/ingest/sync`` can share a key: each builds its own response shape from the job.
+
+The marker becomes the ``enqueued`` record inside the enqueue script
+(``app.queue.jobs``), atomically with the job itself.  If the request is rejected
+before that, the caller deletes the marker (``release``).
 
 The claim is one Lua script (atomic ``SET NX`` + read of the existing value);
-``complete`` / ``release`` only touch the marker if it still carries *our*
+``release`` and the enqueue script only touch the marker if it still carries *our*
 token, so a marker that expired and was re-claimed by another request is never
-clobbered.  If Redis is unreachable, dedup is skipped with a WARNING (fail-open).
-If Redis dies *after* the claim, ``complete``/``release`` log a warning and the
-marker simply expires after ``idempotency_inflight_ttl_s`` (a retry gets 409 until then).
+clobbered.  If Redis is unreachable, dedup is skipped with a WARNING; the enqueue
+step then fails, so nothing is processed twice.
 
 Part A — DDL dedup (server-side, automatic): ``ddl_dedup`` / ``ddl_dedup_store``
 -------------------------------------------------------------------------------
@@ -63,7 +66,6 @@ import json
 import logging
 import re
 import uuid
-from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -73,6 +75,7 @@ from app.cache import get_redis
 from app.config import settings
 from app.gateway import REDIS_OP_TIMEOUT_S, warn_redis_unavailable
 from app.inspector.drift import DriftReport, DriftType
+from app.queue.jobs import IdempotencyClaim, job_key
 
 logger = logging.getLogger(__name__)
 
@@ -93,16 +96,14 @@ end
 return redis.call('GET', KEYS[1])
 """
 
-# KEYS[1]; ARGV[1] = our token, ARGV[2] = result JSON, ARGV[3] = TTL seconds.
-# Stores the result unless the key now holds somebody else's marker / result.
-_COMPLETE_LUA = """
-local cur = redis.call('GET', KEYS[1])
-if cur then
-  local ok, d = pcall(cjson.decode, cur)
-  if not ok or type(d) ~= 'table' or d['token'] ~= ARGV[1] then return 0 end
+# KEYS[1]; ARGV[1] = the record we read, ARGV[2] = in-flight marker JSON, ARGV[3] = TTL.
+# Re-claims the key if it still holds that record.
+_TAKE_OVER_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+  return 1
 end
-redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
-return 1
+return 0
 """
 
 # KEYS[1]; ARGV[1] = our token.  Deletes the key only if it is still our marker.
@@ -117,14 +118,6 @@ if cur then
 end
 return 0
 """
-
-
-@dataclass(frozen=True)
-class StoredResponse:
-    """A completed response to replay."""
-
-    status_code: int
-    body: dict[str, Any]
 
 
 def validate_idempotency_key(value: str) -> str:
@@ -156,68 +149,45 @@ def request_key(source_id: str, key: str) -> str:
 class RequestDedup:
     """Handle returned by ``request_dedup``.
 
-    - ``replay`` is set when a completed identical request exists: send it back.
-    - ``active`` is True when this request holds the in-flight marker; the caller
-      must then call exactly one of ``complete`` / ``release``.
-    - An inactive handle (no key sent, or Redis unavailable) makes both no-ops.
+    - ``replay_job_id`` is set when this request was already enqueued: use that job.
+    - ``claim`` is set when this request holds the in-flight marker; the caller must
+      pass it to ``enqueue_job`` or call ``release``.
+    - Neither is set when no key was sent or Redis is unavailable.
     """
 
     def __init__(
-        self,
-        redis_key: str | None = None,
-        req_hash: str | None = None,
-        token: str | None = None,
-        replay: StoredResponse | None = None,
+        self, claim: IdempotencyClaim | None = None, replay_job_id: str | None = None
     ) -> None:
-        self._redis_key = redis_key
-        self._req_hash = req_hash
-        self._token = token
-        self.replay = replay
+        self.claim = claim
+        self.replay_job_id = replay_job_id
 
     @property
     def active(self) -> bool:
-        return self._token is not None
-
-    async def complete(self, status_code: int, body: dict[str, Any]) -> None:
-        """Store the response for replay — or release the marker if it must not be cached.
-
-        ``DB_UNAVAILABLE`` results and any 5xx are not stored (the client should be
-        able to retry them), so the in-flight marker is deleted instead.
-        """
-        if not self.active:
-            return
-        if status_code >= 500 or body.get("terminal_status") == "DB_UNAVAILABLE":
-            await self.release()
-            return
-        record = json.dumps(
-            {
-                "state": "complete",
-                "req_hash": self._req_hash,
-                "status_code": status_code,
-                "body": body,
-            },
-            default=str,
-        )
-        await self._run(
-            _COMPLETE_LUA, [self._token, record, settings.idempotency_req_ttl_s], "complete"
-        )
+        return self.claim is not None
 
     async def release(self) -> None:
         """Delete the in-flight marker (if still ours).  Never raises."""
-        if not self.active:
+        if self.claim is None:
             return
-        await self._run(_RELEASE_LUA, [self._token], "release")
-
-    async def _run(self, lua: str, args: list[Any], op: str) -> None:
         try:
-            script = get_redis().register_script(lua)
-            await asyncio.wait_for(
-                script(keys=[self._redis_key], args=args), timeout=REDIS_OP_TIMEOUT_S
-            )
+            await _eval(_RELEASE_LUA, self.claim.redis_key, [self.claim.token])
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — the marker expires on its own
-            warn_redis_unavailable("idempotency", op, exc)
+            warn_redis_unavailable("idempotency", "release", exc)
+
+
+async def _eval(lua: str, key: str, args: list[Any]) -> Any:
+    script = get_redis().register_script(lua)
+    return await asyncio.wait_for(script(keys=[key], args=args), timeout=REDIS_OP_TIMEOUT_S)
+
+
+def _in_flight_error() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="A request with this idempotency key is still being processed.",
+        headers={"Retry-After": "1"},
+    )
 
 
 async def request_dedup(
@@ -226,11 +196,11 @@ async def request_dedup(
     table: str,
     payload: dict,
 ) -> RequestDedup:
-    """Claim *idempotency_key* for this request, or replay / reject a duplicate.
+    """Claim *idempotency_key* for this request, or resolve it to the existing job.
 
-    Returns an inactive handle when no key was sent or Redis is unavailable.
-    Raises HTTPException: 400 (invalid key), 409 (same key in flight, with
-    ``Retry-After: 1``), 422 (key reused with a different request).
+    Returns an empty handle when no key was sent or Redis is unavailable.
+    Raises HTTPException: 400 (invalid key), 409 (same key being enqueued right now,
+    with ``Retry-After: 1``), 422 (key reused with a different request).
     """
     if idempotency_key is None:
         return RequestDedup()
@@ -238,50 +208,48 @@ async def request_dedup(
 
     redis_key = request_key(source_id, idempotency_key)
     req_hash = request_hash(source_id, table, payload)
-    token = uuid.uuid4().hex
-    marker = json.dumps({"state": "in_flight", "req_hash": req_hash, "token": token})
+    claim = IdempotencyClaim(redis_key=redis_key, token=uuid.uuid4().hex, req_hash=req_hash)
+    marker = json.dumps({"state": "in_flight", "req_hash": req_hash, "token": claim.token})
+    ttl = settings.idempotency_inflight_ttl_s
 
     try:
-        existing = await asyncio.wait_for(
-            get_redis().register_script(_CLAIM_LUA)(
-                keys=[redis_key], args=[marker, settings.idempotency_inflight_ttl_s]
-            ),
-            timeout=REDIS_OP_TIMEOUT_S,
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:  # noqa: BLE001 — fail-open
-        warn_redis_unavailable("idempotency", "claim", exc)
-        return RequestDedup()
+        existing = await _eval(_CLAIM_LUA, redis_key, [marker, ttl])
+        if existing == "CLAIMED":
+            return RequestDedup(claim=claim)
 
-    if existing == "CLAIMED":
-        return RequestDedup(redis_key, req_hash, token)
+        try:
+            record = json.loads(existing)
+            state, stored_hash = record["state"], record["req_hash"]
+            job_id = record["job_id"] if state == "enqueued" else None
+        except (TypeError, ValueError, KeyError):
+            logger.warning("idempotency: unreadable record under %s — skipping dedup", redis_key)
+            return RequestDedup()
 
-    try:
-        record = json.loads(existing)
-        state = record["state"]
-    except (TypeError, ValueError, KeyError):
-        logger.warning("idempotency: unreadable record under %s — skipping dedup", redis_key)
-        return RequestDedup()
-
-    if state == "in_flight":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A request with this idempotency key is still being processed.",
-            headers={"Retry-After": "1"},
-        )
-    if state == "complete":
-        if record.get("req_hash") != req_hash:
+        if state == "in_flight":
+            raise _in_flight_error()
+        if state != "enqueued":
+            logger.warning("idempotency: unknown state %r under %s — skipping dedup", state, redis_key)
+            return RequestDedup()
+        if stored_hash != req_hash:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Idempotency key was already used with a different request.",
             )
-        return RequestDedup(
-            replay=StoredResponse(status_code=int(record["status_code"]), body=record["body"])
-        )
 
-    logger.warning("idempotency: unknown state %r under %s — skipping dedup", state, redis_key)
-    return RequestDedup()
+        # CRASHED means the job never got an outcome; a retry is a request to run it again.
+        job_status = await asyncio.wait_for(
+            get_redis().get(job_key(job_id, "status")), timeout=REDIS_OP_TIMEOUT_S
+        )
+        if job_status == "CRASHED":
+            if await _eval(_TAKE_OVER_LUA, redis_key, [existing, marker, ttl]):
+                return RequestDedup(claim=claim)
+            raise _in_flight_error()      # another retry took it over first
+        return RequestDedup(replay_job_id=job_id)
+    except (asyncio.CancelledError, HTTPException):
+        raise
+    except Exception as exc:  # noqa: BLE001 — fail-open; the enqueue step will reject
+        warn_redis_unavailable("idempotency", "claim", exc)
+        return RequestDedup()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

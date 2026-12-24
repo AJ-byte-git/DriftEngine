@@ -40,7 +40,7 @@ docker compose ps
 If either shows `exited`, `starting`, or `unhealthy`:
 
 ```bash
-docker compose logs app --tail=50
+docker compose logs app worker --tail=50
 docker compose logs db --tail=30
 ```
 
@@ -73,7 +73,7 @@ If any table is missing — metadata bootstrap did not run on startup.
 Restart the app container and check again:
 
 ```bash
-docker compose restart app
+docker compose restart app worker
 sleep 5
 docker compose exec db psql -U postgres -d etl_db -c "\dt"
 ```
@@ -168,7 +168,7 @@ Record results as you go — you will need them for the report and HANDOFF entry
 ### Step 1 — Send payload
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "orders",
@@ -246,7 +246,7 @@ docker compose exec db psql -U postgres -d etl_db \
 ### Step 1 — Send payload
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "orders",
@@ -309,7 +309,7 @@ docker compose exec db psql -U postgres -d etl_db \
 ### Step 1 — Send payload
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "orders",
@@ -387,7 +387,7 @@ docker compose exec db psql -U postgres -d etl_db \
 ### Step 1 — Send payload
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "orders",
@@ -458,7 +458,7 @@ docker compose exec db psql -U postgres -d etl_db \
 
 **Specific failure: Groq 429:**
 ```bash
-docker compose logs app --tail=30 | grep -i "429\|rate.limit\|groq"
+docker compose logs app worker --tail=30 | grep -i "429\|rate.limit\|groq"
 ```
 If 429 seen — wait 60 seconds, retry Step 1 once. If still failing — report to developer session.
 
@@ -477,7 +477,7 @@ If 429 seen — wait 60 seconds, retry Step 1 once. If still failing — report 
 ### Step 1 — Send payload
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "orders",
@@ -562,7 +562,7 @@ Note in report: "Scenario 5 — DLQ record present. Manual review of `dlq_ingest
 ### Step 1 — Send payload
 
 ```bash
-curl -s -X POST http://localhost:8000/ingest \
+curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
   -d '{
     "table": "customers",
