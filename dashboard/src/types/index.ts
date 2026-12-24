@@ -274,6 +274,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   icon: string // Lucide icon name, looked up at render time
   layer: NodeLayer
   visualState?: NodeVisualState
+  tooltip?: string // native title text shown on hover
   // populated during realtime polling or simulation:
   activeEdgeColor?: string
 }
@@ -283,4 +284,21 @@ export interface FlowEdgeData extends Record<string, unknown> {
   label?: string
   active?: boolean // true = fast animation at full opacity
   colorToken?: string // the token name, e.g. 'payload' — for debug only
+}
+
+// ── Pipeline canvas: selection, detail panel, controls (Dashboard Phase 3) ──
+
+export type PlaybackStatus = 'idle' | 'playing' | 'paused' | 'complete'
+
+export type Scenario = 'flat_json' | 'nested_json' | 'type_conflict'
+
+/** How much of a canvas component exists in app/. */
+export type BuildStatus = 'built' | 'partial' | 'planned'
+
+export interface NodeDetail {
+  summary: string // one line, for the tooltip
+  responsibility: string
+  files: string[] // repo-relative; empty when nothing exists yet
+  status: BuildStatus
+  note?: string // what is missing, or where the canvas runs ahead of the code
 }

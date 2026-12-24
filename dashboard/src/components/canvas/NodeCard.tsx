@@ -32,7 +32,7 @@ const STATE_STYLES: Record<NodeVisualState, StateStyle> = {
     sublabel: 'text-red-300',
   },
   selected: {
-    box: 'bg-[var(--c-bg-node-idle)] border-2 border-[var(--c-border-node-selected)]',
+    box: 'bg-[var(--c-bg-node-idle)] border-2 border-[var(--c-selection)]',
     label: 'text-[var(--c-text-primary)]',
     sublabel: 'text-[var(--c-text-secondary)]',
   },
@@ -67,6 +67,7 @@ export default function NodeCard({ data }: { data: CanvasNodeData }): JSX.Elemen
 
   return (
     <div
+      title={data.tooltip}
       className={`box-border flex h-[72px] w-[180px] items-center gap-3 rounded-[10px] px-3 ${style.box}`}
     >
       <Handle type="target" position={Position.Left} isConnectable={false} style={HANDLE_STYLE} />

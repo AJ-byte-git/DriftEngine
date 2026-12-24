@@ -1,0 +1,181 @@
+// What each canvas node does, for the detail panel and the hover tooltips.
+//
+// The text describes the code in app/, not the design spec, where the two differ.
+// `files` lists only files that exist (repo-relative). Update `status`, `files`
+// and `note` when a planned component is built.
+
+import type { NodeDetail } from '../types'
+
+const WORKER: NodeDetail = {
+  summary: 'Takes jobs from its Redis stream and runs the graph',
+  responsibility:
+    'Reads its own Redis stream, one job at a time, and runs the LangGraph pipeline. Jobs are assigned by a consistent hash of the target table. WORKER_COUNT sets how many workers run: Worker N stands for the rest.',
+  files: ['app/workers/graph_worker.py', 'app/workers/worker_manager.py'],
+  status: 'built',
+}
+
+export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
+  'src-a': {
+    summary: 'Flat {"table", "payload"} bodies on POST /ingest',
+    responsibility:
+      'Sends {"table", "payload"} bodies with an optional source_id. This is also the adapter for every source not listed in SOURCE_ADAPTERS.',
+    files: ['app/ingestion/adapters/flat_json_adapter.py'],
+    status: 'built',
+  },
+  'src-b': {
+    summary: 'Envelope-style JSON bodies (adapter is a stub)',
+    responsibility:
+      'Will unwrap a metadata envelope and read the target table from a nested field.',
+    files: ['app/ingestion/adapters/nested_json_adapter.py'],
+    status: 'planned',
+    note: 'The adapter is an interface only: a source configured for it gets HTTP 501. Nested values inside a flat JSON body are accepted today.',
+  },
+  'src-c': {
+    summary: 'Typed key/value arrays (adapter is a stub)',
+    responsibility: 'Will turn a typed array of key/value fields into a plain payload.',
+    files: ['app/ingestion/adapters/key_value_adapter.py'],
+    status: 'planned',
+    note: 'The adapter is an interface only: a source configured for it gets HTTP 501.',
+  },
+  'source-router': {
+    summary: 'Picks the source adapter and validates its output',
+    responsibility:
+      'Resolves source_id (X-Source-ID header, then the body, then "default"), runs that source’s adapter, and checks the table name and payload.',
+    files: ['app/ingestion/source_router.py', 'app/ingestion/schema_normalizer.py'],
+    status: 'built',
+  },
+  'rate-limiter': {
+    summary: 'Fixed-window request limit per source',
+    responsibility:
+      'Checks two fixed windows per source_id in Redis (defaults: 100 per minute and 20 per 10 seconds). Over the limit it returns 429 with Retry-After. If Redis is down, requests are let through.',
+    files: ['app/gateway/rate_limiter.py'],
+    status: 'built',
+  },
+  idempotency: {
+    summary: 'Request replay and DDL deduplication',
+    responsibility:
+      'Replays the stored response when an X-Idempotency-Key is repeated, and reuses generated DDL for an identical drift event for one hour. Type conflicts are never cached. If Redis is down, both checks are skipped.',
+    files: ['app/gateway/idempotency.py'],
+    status: 'built',
+  },
+  backpressure: {
+    summary: 'Returns 503 when the queue is too deep',
+    responsibility:
+      'Reads queued plus running jobs from the worker streams and returns 503 with Retry-After when there are more than 500 (default). If Redis is down, requests are let through.',
+    files: ['app/gateway/backpressure.py'],
+    status: 'built',
+  },
+  'redis-stream': {
+    summary: 'One job stream per worker',
+    responsibility:
+      'Holds ingestion jobs in one stream per worker (ingestion_jobs:worker-N), read by the drift-workers consumer group.',
+    files: ['app/queue/streams.py'],
+    status: 'built',
+  },
+  'worker-1': WORKER,
+  'worker-2': WORKER,
+  'worker-n': WORKER,
+  'conn-guard': {
+    summary: 'Checks that the primary database answers',
+    responsibility:
+      'Graph entry node. Runs SELECT 1 on the primary (2 second limit). If there is no answer, the graph ends with DB_UNAVAILABLE and writes nothing.',
+    files: ['app/graph/nodes/connectivity_guard_node.py'],
+    status: 'built',
+    note: 'A worker re-queues a DB_UNAVAILABLE job after 30 seconds; after 3 attempts the job is marked CRASHED.',
+  },
+  inspector: {
+    summary: 'Compares the payload with the live schema',
+    responsibility:
+      'Creates the table if it is missing, classifies each payload key (NO_DRIFT, NEW_SCALAR, NEW_NESTED, TYPE_WIDENING or TYPE_CONFLICT) and updates the column presence log.',
+    files: ['app/graph/nodes/inspector_node.py'],
+    status: 'built',
+    note: 'The schema cache write to Redis is planned.',
+  },
+  semantic: {
+    summary: 'Three-layer context for complex drift',
+    responsibility:
+      'Runs for NEW_NESTED or TYPE_CONFLICT drift. Gathers naming-convention types, similar past events from pgvector and cross-table hints. Without embeddings it continues with no retrieved examples.',
+    files: ['app/graph/nodes/semantic_node.py'],
+    status: 'built',
+    note: 'The schema cache read from Redis is planned.',
+  },
+  ddl: {
+    summary: 'Proposes DDL for each drifting column',
+    responsibility:
+      'Uses fixed rules for new scalar columns and type widening, and an LLM (Groq, then Gemini) for nested values and type conflicts. If no LLM is available, or a shadow column already exists, the payload goes to the dead-letter queue.',
+    files: ['app/graph/nodes/ddl_node.py'],
+    status: 'built',
+  },
+  validation: {
+    summary: 'Syntax, allowlist and schema-diff gate',
+    responsibility:
+      'Checks every proposal for valid syntax, an allowed statement type and a safe schema change. The first failure sets PENDING_REVIEW and skips execution.',
+    files: ['app/graph/nodes/validation_node.py'],
+    status: 'built',
+  },
+  execution: {
+    summary: 'Applies the DDL and inserts the row',
+    responsibility:
+      'Runs each DDL statement in a transaction, records it in schema_migration_log, then rebuilds the INSERT from the live schema and runs it. Errors go to healing.',
+    files: ['app/graph/nodes/execution_node.py'],
+    status: 'built',
+    note: 'The schema cache invalidation in Redis is planned.',
+  },
+  healing: {
+    summary: 'Rewrites a failed INSERT and retries',
+    responsibility:
+      'Asks the LLM to rewrite a failed INSERT, using similar past failures, for up to 3 attempts. Unique and foreign-key violations, and exhausted retries, go to the dead-letter queue.',
+    files: ['app/graph/nodes/healing_node.py', 'app/healing/loop.py'],
+    status: 'built',
+  },
+  memory: {
+    summary: 'Records the outcome in pgvector',
+    responsibility:
+      'Last graph node. Writes the outcome to vector_drift_memory and confident cross-table relationships to vector_semantic_graph. Write failures are logged, never raised.',
+    files: ['app/graph/nodes/memory_node.py'],
+    status: 'built',
+  },
+  'pg-primary': {
+    summary: 'PostgreSQL with pgvector, write pool',
+    responsibility:
+      'Stores user tables, the migration log, the dead-letter queue and the vector memory. Graph nodes connect through the primary pool (2 to 10 connections).',
+    files: ['app/db/connection.py'],
+    status: 'built',
+  },
+  'read-pool': {
+    summary: 'Read-only connection pool',
+    responsibility:
+      'A second pool (up to 20 connections) that rejects writes. It points at the primary unless REPLICA_POSTGRES_DSN is set.',
+    files: ['app/db/connection.py'],
+    status: 'partial',
+    note: 'No API route reads through it yet; the CQRS read API is planned.',
+  },
+  'redis-store': {
+    summary: 'Job streams, rate limits, keys, circuit state',
+    responsibility:
+      'Holds the job streams and job progress, rate-limit counters, idempotency keys and circuit-breaker state. It is deliberately kept off the critical write path.',
+    files: ['app/cache/__init__.py'],
+    status: 'partial',
+    note: 'The schema cache is planned.',
+  },
+  otel: {
+    summary: 'Tracing, one span per graph node',
+    responsibility: 'Will record a span for every graph node.',
+    files: [],
+    status: 'planned',
+  },
+  prometheus: {
+    summary: 'Golden-signal metrics',
+    responsibility: 'Will scrape latency, traffic, error and saturation metrics from the app.',
+    files: ['infra/prometheus/prometheus.yml'],
+    status: 'planned',
+    note: 'The compose service and scrape config exist, but the app has no /metrics endpoint yet.',
+  },
+  grafana: {
+    summary: 'Metric dashboards',
+    responsibility: 'Will chart the Prometheus metrics.',
+    files: ['infra/grafana/provisioning/datasources/prometheus.yml'],
+    status: 'planned',
+    note: 'The Prometheus datasource is provisioned, but there are no dashboards yet.',
+  },
+}

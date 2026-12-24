@@ -21,6 +21,7 @@ import type {
   SourceHandleId,
   TargetHandleId,
 } from '../types'
+import { NODE_DETAILS } from './pipeline-details'
 import graph from './pipeline-graph.json'
 
 export const NODE_POSITIONS: Record<string, { x: number; y: number }> = {
@@ -92,6 +93,15 @@ function isTargetHandle(value: string): value is TargetHandleId {
   return value === 't-top' || value === 't-bottom'
 }
 
+export const LAYER_LABELS: Readonly<Record<NodeLayer, string>> = {
+  ingestion: 'Ingestion',
+  gateway: 'Gateway',
+  queue: 'Queue',
+  graph: 'Graph engine',
+  storage: 'Storage',
+  observability: 'Observability',
+}
+
 /** Node size in px — the NodeCard contract (agent doc §4.2). */
 const NODE_WIDTH = 180
 const NODE_HEIGHT = 72
@@ -101,6 +111,9 @@ export const PIPELINE_NODES: Node<CanvasNodeData>[] = graph.nodes.map((n) => {
   if (!isNodeType(n.type)) throw new Error(`pipeline-graph.json: bad type "${n.type}" on ${n.id}`)
   const position = NODE_POSITIONS[n.id]
   if (!position) throw new Error(`pipeline-layout.ts: no position for node ${n.id} — regenerate NODE_POSITIONS`)
+  const detail = NODE_DETAILS[n.id]
+  if (!detail) throw new Error(`pipeline-details.ts: no details for node ${n.id}`)
+  const planned = detail.status === 'planned' ? ' (planned)' : ''
   return {
     id: n.id,
     type: n.type,
@@ -114,6 +127,7 @@ export const PIPELINE_NODES: Node<CanvasNodeData>[] = graph.nodes.map((n) => {
       sublabel: n.sublabel,
       icon: n.icon,
       layer: n.layer,
+      tooltip: `${n.label} · ${LAYER_LABELS[n.layer]}${planned}\n${detail.summary}`,
     },
   }
 })
