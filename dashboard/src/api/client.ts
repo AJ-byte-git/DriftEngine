@@ -89,9 +89,9 @@ export const api = {
     return res.data
   },
 
-  /** POST /ingest */
+  /** POST /ingest/sync — waits for the job; POST /ingest only returns 202 + job_id */
   ingest: async (req: IngestRequest): Promise<IngestResponse> => {
-    const res = await http.post<IngestResponse>('/ingest', req)
+    const res = await http.post<IngestResponse>('/ingest/sync', req)
     return res.data
   },
 }
