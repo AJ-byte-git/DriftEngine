@@ -8,7 +8,7 @@ Each node reads only the fields it needs and writes only its own output fields.
 No node writes to another node's output fields.
 
 Rules (from AGENT.md ## GraphState Contract):
-- heal_attempts initialised to 0 in app/main.py before graph.invoke()
+- every field is initialised by app/workers/graph_worker.initial_state()
 - memory_written initialised to False
 - source_id / job_id / db_reachable were added by extended-architecture Phase 1
   (docs/extended-features/plan.md § GraphState Extensions).  Every initial state
