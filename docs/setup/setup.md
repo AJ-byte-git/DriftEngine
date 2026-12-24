@@ -68,7 +68,7 @@ at their defaults unless you have a reason to change them.
 ## 2. Start Docker services
 
 This starts the whole stack — PostgreSQL 16 (with pgvector), Redis 7, the FastAPI
-backend, Prometheus and Grafana — as compose project `driftengine`:
+backend, the worker, Prometheus and Grafana — as compose project `driftengine`:
 
 ```bash
 sudo docker compose up --build -d
@@ -83,11 +83,12 @@ Wait for both containers to report healthy:
 sudo docker compose ps
 ```
 
-You should see all five services showing `(healthy)`:
+You should see all six services showing `(healthy)`:
 
 ```
 NAME                          STATUS
 driftengine-app-1             Up X minutes (healthy)
+driftengine-worker-1          Up X minutes (healthy)
 driftengine-db-1              Up X minutes (healthy)
 driftengine-redis-1           Up X minutes (healthy)
 driftengine-prometheus-1      Up X minutes (healthy)
@@ -126,6 +127,30 @@ pytest
 and `REDIS_URL=redis://localhost:6380/15`. The Redis tests only ever touch DB 15 and flush
 it before and after each test. Never point anything at `localhost:5432` or `localhost:6379`
 — those belong to unrelated projects.
+
+### Running the app and the worker on the host
+
+The API only queues jobs; the **worker** runs them. Without a worker, `POST /ingest` still
+returns 202 but the job stays `PENDING`, and `POST /ingest/sync` ends in a 504. With
+`db` and `redis` up:
+
+```bash
+source .venv/bin/activate
+uvicorn app.main:app --port 8000            # terminal 1
+python -m app.workers.worker_manager        # terminal 2
+```
+
+Stop the worker with Ctrl+C: it finishes its current jobs first (up to 30 s). Run only one
+worker process per Redis; a second one waits until the first has gone. After killing a
+worker (`kill -9`), a new one starts consuming within 45 s and picks up the interrupted
+job after 60 s.
+
+```bash
+curl -s -X POST localhost:8000/ingest -H 'Content-Type: application/json' \
+  -d '{"table": "orders", "payload": {"order_id": 1}}'      # {"job_id": "...", "status": "PENDING"}
+curl -s localhost:8000/jobs/<job_id>                        # status, current_node, result
+curl -s localhost:8000/queue/depth
+```
 
 ---
 
@@ -212,7 +237,7 @@ The four pages:
 |---|---|---|
 | Overview | `http://localhost:9999/` | Health badges, system stats, database jump |
 | Explorer & History | `http://localhost:9999/explorer` | Live schema, sample data, migration timeline |
-| Payload Tester | `http://localhost:9999/tester` | Send JSON payloads to `/ingest`, see schema diffs |
+| Payload Tester | `http://localhost:9999/tester` | Send JSON payloads to `/ingest/sync`, see schema diffs |
 | Analysis | `http://localhost:9999/analysis` | Run Gemini analysis, view history |
 
 > The frontend connects to the backend at `http://localhost:8000`. Both must

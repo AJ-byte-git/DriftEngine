@@ -795,7 +795,7 @@ curl -s http://localhost:8000/dashboard/analysis/history | python3 -m json.tool
 - [ ] Explorer: selecting a table shows schema tab with columns and sample rows
 - [ ] Explorer: History tab shows migration entries with correct drift type badges
 - [ ] Payload Tester: drag and drop a valid JSON file, preview appears
-- [ ] Payload Tester: Send button fires POST /ingest, result panel appears
+- [ ] Payload Tester: Send button fires POST /ingest/sync, result panel appears
 - [ ] Payload Tester: schema diff appears when migrations occurred
 - [ ] Analysis: Run Analysis button disabled until database selected
 - [ ] Analysis: Gemini call completes, result appears at top of history

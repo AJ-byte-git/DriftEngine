@@ -285,8 +285,8 @@ Two distinct mechanisms — not conflated:
 
 **Request retry deduplication (client-supplied):**
 - Client sends `X-Idempotency-Key: <uuid>` header on original request and retries
-- Server caches `{job_id, status, result}` against this key (TTL: 24 hours)
-- On key hit: return cached result immediately (200, not 202)
+- The key is stored with the `job_id` (TTL: 24 hours), atomically with the job
+- On key hit: same job, with `Idempotent-Replayed: true`. `/ingest` answers 202 + `job_id`, `/ingest/sync` the job's result
 - If header absent: non-idempotent request, no dedup
 
 ### Rate Limiting
@@ -295,7 +295,7 @@ Token bucket per `source_id`. Default: 100 req/min, burst 20 req/10s. Returns `4
 
 ### Backpressure Guard
 
-If `queue_depth > MAX_QUEUE_DEPTH` (default 500): returns `503 Service Unavailable` with `Retry-After: 30`. Counter maintained via `INCR` on enqueue, `DECR` on worker pickup.
+If `queue_depth > MAX_QUEUE_DEPTH` (default 500): returns `503 Service Unavailable` with `Retry-After: 30`. The depth is derived from the streams (`lag + pending`), plus jobs waiting for a `DB_UNAVAILABLE` retry; there is no counter to drift.
 
 ---
 
@@ -307,8 +307,7 @@ If `queue_depth > MAX_QUEUE_DEPTH` (default 500): returns `503 Service Unavailab
 
 - **Consumer groups** — multiple workers claim jobs without duplication
 - **Acknowledgement** — job not removed until worker ACKs completion
-- **Pending entries list (PEL)** — crashed worker's job resurfaces for another worker after 60s timeout
-- **Message replay** — past jobs visible for debugging
+- **Pending entries list (PEL)** — a crashed worker's job is reclaimed from the same stream after 60s
 
 ### Job Lifecycle
 
@@ -317,7 +316,8 @@ PENDING  → enqueued in Redis Stream; idempotency key written
 RUNNING  → worker claims via XREADGROUP; sets job:{id}:status = RUNNING
 SUCCESS  → graph completes; worker writes result; ACKs stream entry
 FAILED   → terminal_status DLQ or PENDING_REVIEW; worker writes result; ACKs
-CRASHED  → worker dies; PEL entry reclaimed after 60s timeout
+PENDING  → DB_UNAVAILABLE: retried after 30s, at most 3 attempts
+CRASHED  → 3 DB_UNAVAILABLE attempts, a 4th worker death on the same job, or an unhandled graph error
 ```
 
 ### Job Endpoints
@@ -325,15 +325,16 @@ CRASHED  → worker dies; PEL entry reclaimed after 60s timeout
 | Method | Path | Description |
 |---|---|---|
 | `POST /ingest` | — | Accept payload; return `{job_id, status: "PENDING"}` (202) |
-| `GET /jobs/{job_id}` | — | Poll job status and result |
+| `POST /ingest/sync` | — | Same queue, but waits and returns the full result (200); 504 + `job_id` on timeout |
+| `GET /jobs/{job_id}` | — | Poll job status, `current_node` and result |
 | `GET /jobs/{job_id}/result` | — | Full result once terminal |
-| `GET /queue/depth` | — | Current queue depth |
+| `GET /queue/depth` | — | Queued + running jobs, per worker |
 
 ### Worker Pool
 
-`graph_worker.py` — each worker runs as an independent asyncio task, claims one job at a time from the consumer group, runs `compiled.ainvoke(initial_state)`, writes result to Redis and `ingestion_jobs` table, ACKs on completion.
+`graph_worker.py` — each worker runs as an independent asyncio task, claims one job at a time from its own stream, runs the graph with `compiled.astream()` (publishing `current_node`), writes result to Redis and `ingestion_jobs` table, ACKs on completion.
 
-`worker_manager.py` — spawns `WORKER_COUNT` workers on startup (default 3), health-checks each coroutine, restarts crashed workers, manages PEL reclaim (crashed worker restarted first, then its PEL entries reclaimed — table ownership preserved).
+`worker_manager.py` — spawns `WORKER_COUNT` workers on startup (default 4) and restarts any that dies; the restarted worker then reclaims its own pending entries, so table ownership is preserved. Runs in its own process: `python -m app.workers.worker_manager`.
 
 ---
 
@@ -887,7 +888,8 @@ Subsequent columns are added by the DDL Agent as drift is detected.
 |---|---|---|---|
 | `db` | PostgreSQL 16 + pgvector (`pgvector/pgvector:pg16`) | 5433 (host) → 5432 (container) | Write primary + read pool source |
 | `redis` | Redis 7.4 (`redis:7`, digest-pinned) | 6380 (host) → 6379 (container) | Cache, queue, job state, idempotency, circuit breaker state |
-| `app` | FastAPI + LangGraph workers | 8000 | Application |
+| `app` | FastAPI | 8000 | HTTP API; only enqueues jobs |
+| `worker` | LangGraph workers (same image as `app`) | — | Runs the graph, one Redis stream per worker |
 | `prometheus` | Prometheus v3.13.5 | 9090 | Metrics scrape (app target DOWN until `/metrics` lands in Phase 7) |
 | `grafana` | Grafana 12.4.15 | 3001 (host) → 3000 (container) | Dashboards (Prometheus datasource provisioned) |
 
