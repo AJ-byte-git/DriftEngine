@@ -29,8 +29,9 @@ from app.agent import llm_agent
 from app.agent.rule_engine import DDLProposal
 from app.cache import get_redis
 from app.config import settings
+from app.db import ingestion_jobs
 from app.gateway import idempotency
-from app.gateway.backpressure import check_backpressure, get_queue_depth
+from app.gateway.backpressure import check_backpressure, get_queue_depth, get_queue_stats
 from app.gateway.idempotency import (
     ddl_cacheable,
     ddl_dedup,
@@ -45,6 +46,7 @@ from app.graph.nodes import ddl_node as ddl_node_mod
 from app.graph.nodes import execution_node as execution_node_mod
 from app.graph import supervisor
 from app.inspector.drift import DriftItem, DriftReport, DriftType
+from app.queue.jobs import IdempotencyLostError, enqueue_job
 from app.queue.streams import (
     CONSUMER_GROUP,
     STREAM_PREFIX,
@@ -278,12 +280,23 @@ class TestRateLimiter:
 # Request idempotency
 # ═══════════════════════════════════════════════════════════════════════════════
 
+async def _enqueue(job_id: str, dedup, payload: dict, table: str = "t") -> None:
+    """Turn a claimed key into a queued job (the source is only recorded in the job)."""
+    await enqueue_job(job_id, "src", table, payload, dedup.claim)
+
+
+@pytest.fixture
+def no_job_row(monkeypatch):
+    """These tests are about Redis; skip the ingestion_jobs insert."""
+    monkeypatch.setattr(ingestion_jobs, "insert_pending", AsyncMock())
+
+
+@pytest.mark.usefixtures("no_job_row")
 class TestRequestDedup:
 
     async def test_no_key_is_a_noop(self):
         h = await request_dedup("src", None, "t", {"a": 1})
-        assert not h.active and h.replay is None
-        await h.complete(200, {"x": 1})
+        assert not h.active and h.replay_job_id is None
         await h.release()
         assert await get_redis().keys("idempotency:*") == []
 
@@ -319,39 +332,38 @@ class TestRequestDedup:
         assert exc.value.headers["Retry-After"] == "1"
         await h.release()
 
-    async def test_complete_then_replay(self):
+    async def test_enqueued_then_replay(self):
         h = await request_dedup("src", "k1", "t", {"a": 1})
-        body = {"status": "ok", "table": "t", "terminal_status": "SUCCESS", "trace_ddl": None}
-        await h.complete(200, body)
+        await _enqueue("job-1", h, {"a": 1})
         redis = get_redis()
-        stored = json.loads(await redis.get("idempotency:req:src:k1"))
-        assert stored == {
-            "state": "complete",
+        assert json.loads(await redis.get("idempotency:req:src:k1")) == {
+            "state": "enqueued",
             "req_hash": request_hash("src", "t", {"a": 1}),
-            "status_code": 200,
-            "body": body,
+            "job_id": "job-1",
         }
         ttl = await redis.ttl("idempotency:req:src:k1")
         assert settings.idempotency_req_ttl_s - 5 <= ttl <= settings.idempotency_req_ttl_s
 
         again = await request_dedup("src", "k1", "t", {"a": 1})
-        assert not again.active
-        assert again.replay is not None
-        assert again.replay.status_code == 200 and again.replay.body == body
+        assert not again.active and again.replay_job_id == "job-1"
+        await again.release()                    # a no-op: the record stays
+        assert await redis.exists("idempotency:req:src:k1") == 1
+
+    async def test_job_state_outlives_the_idempotency_record(self):
+        assert settings.job_ttl_s > settings.idempotency_req_ttl_s
 
     async def test_replay_matches_regardless_of_key_order(self):
-        h = await request_dedup("src", "k1", "t", {"a": 1, "b": {"y": 1, "x": 2}})
-        await h.complete(200, {"ok": True})
+        payload = {"a": 1, "b": {"y": 1, "x": 2}}
+        await _enqueue("job-1", await request_dedup("src", "k1", "t", payload), payload)
         again = await request_dedup("src", "k1", "t", {"b": {"x": 2, "y": 1}, "a": 1})
-        assert again.replay is not None
+        assert again.replay_job_id == "job-1"
 
     @pytest.mark.parametrize(
         ("table", "payload"),
         [("t", {"a": 2}), ("t", {"a": 1, "b": 2}), ("other", {"a": 1}), ("t", {"a": "1"})],
     )
     async def test_same_key_different_request_is_422(self, table, payload):
-        h = await request_dedup("src", "k1", "t", {"a": 1})
-        await h.complete(200, {"ok": True})
+        await _enqueue("job-1", await request_dedup("src", "k1", "t", {"a": 1}), {"a": 1})
         with pytest.raises(HTTPException) as exc:
             await request_dedup("src", "k1", table, payload)
         assert exc.value.status_code == 422
@@ -361,26 +373,32 @@ class TestRequestDedup:
         a = await request_dedup("src-a", "same-key", "t", {"a": 1})
         b = await request_dedup("src-b", "same-key", "t", {"a": 2})  # no 409, no 422
         assert a.active and b.active
-        await a.complete(200, {"who": "a"})
-        await b.complete(200, {"who": "b"})
-        assert (await request_dedup("src-a", "same-key", "t", {"a": 1})).replay.body == {"who": "a"}
-        assert (await request_dedup("src-b", "same-key", "t", {"a": 2})).replay.body == {"who": "b"}
+        await _enqueue("job-a", a, {"a": 1})
+        await _enqueue("job-b", b, {"a": 2})
+        assert (await request_dedup("src-a", "same-key", "t", {"a": 1})).replay_job_id == "job-a"
+        assert (await request_dedup("src-b", "same-key", "t", {"a": 2})).replay_job_id == "job-b"
         assert sorted(await get_redis().keys("idempotency:req:*")) == [
             "idempotency:req:src-a:same-key", "idempotency:req:src-b:same-key",
         ]
 
-    async def test_db_unavailable_result_is_not_stored(self):
-        h = await request_dedup("src", "k1", "t", {"a": 1})
-        await h.complete(200, {"terminal_status": "DB_UNAVAILABLE"})
-        assert await get_redis().exists("idempotency:req:src:k1") == 0
-        retry = await request_dedup("src", "k1", "t", {"a": 1})   # the retry runs again
-        assert retry.active and retry.replay is None
+    @pytest.mark.parametrize("job_status", ["PENDING", "RUNNING", "SUCCESS", "FAILED"])
+    async def test_every_other_job_status_is_replayed(self, job_status):
+        await _enqueue("job-1", await request_dedup("src", "k1", "t", {"a": 1}), {"a": 1})
+        await get_redis().set("job:job-1:status", job_status)
+        assert (await request_dedup("src", "k1", "t", {"a": 1})).replay_job_id == "job-1"
 
-    @pytest.mark.parametrize("code", [500, 502, 503, 599])
-    async def test_5xx_is_not_stored(self, code):
-        h = await request_dedup("src", "k1", "t", {"a": 1})
-        await h.complete(code, {"detail": "boom"})
-        assert await get_redis().exists("idempotency:req:src:k1") == 0
+    async def test_crashed_job_frees_the_key_for_exactly_one_retry(self):
+        await _enqueue("job-1", await request_dedup("src", "k1", "t", {"a": 1}), {"a": 1})
+        await get_redis().set("job:job-1:status", "CRASHED")
+        results = await asyncio.gather(
+            *(request_dedup("src", "k1", "t", {"a": 1}) for _ in range(6)),
+            return_exceptions=True,
+        )
+        winners = [r for r in results if not isinstance(r, Exception)]
+        assert len(winners) == 1 and winners[0].active
+        assert all(e.status_code == 409 for e in results if isinstance(e, Exception))
+        await _enqueue("job-2", winners[0], {"a": 1})
+        assert (await request_dedup("src", "k1", "t", {"a": 1})).replay_job_id == "job-2"
 
     async def test_release_clears_the_marker(self):
         h = await request_dedup("src", "k1", "t", {"a": 1})
@@ -388,7 +406,7 @@ class TestRequestDedup:
         assert await get_redis().exists("idempotency:req:src:k1") == 0
         assert (await request_dedup("src", "k1", "t", {"a": 1})).active
 
-    async def test_release_never_deletes_somebody_elses_marker(self):
+    async def test_stale_handle_never_touches_somebody_elses_marker(self):
         redis = get_redis()
         a = await request_dedup("src", "k1", "t", {"a": 1})
         # A's marker "expires"; B claims the key.
@@ -396,10 +414,11 @@ class TestRequestDedup:
         b = await request_dedup("src", "k1", "t", {"a": 1})
         await a.release()                      # stale handle
         assert await redis.exists("idempotency:req:src:k1") == 1
-        await a.complete(200, {"stale": True})  # must not overwrite B's marker either
-        assert json.loads(await redis.get("idempotency:req:src:k1"))["state"] == "in_flight"
-        await b.complete(200, {"fresh": True})
-        assert (await request_dedup("src", "k1", "t", {"a": 1})).replay.body == {"fresh": True}
+        with pytest.raises(IdempotencyLostError):   # must not enqueue either
+            await _enqueue("job-a", a, {"a": 1})
+        assert await get_queue_depth() == 0
+        await _enqueue("job-b", b, {"a": 1})
+        assert (await request_dedup("src", "k1", "t", {"a": 1})).replay_job_id == "job-b"
 
     async def test_concurrent_duplicates_exactly_one_wins(self):
         results = await asyncio.gather(
@@ -414,9 +433,8 @@ class TestRequestDedup:
     async def test_fail_open_when_redis_is_unreachable(self, redis_down, caplog):
         with caplog.at_level(logging.WARNING):
             h = await request_dedup("src", "k1", "t", {"a": 1})
-            assert not h.active and h.replay is None
-            await h.complete(200, {"ok": True})   # no-ops, never raise
-            await h.release()
+            assert not h.active and h.replay_job_id is None
+            await h.release()                     # no-op, never raises
         assert any("failing open" in r.getMessage() for r in caplog.records)
 
     async def test_redis_dying_after_claim_does_not_raise(self, monkeypatch):
@@ -424,13 +442,12 @@ class TestRequestDedup:
         assert h.active
         monkeypatch.setattr(settings, "redis_url", UNREACHABLE_REDIS)
         cache._client = None
-        await h.complete(200, {"ok": True})
         await h.release()
 
     async def test_unreadable_record_is_skipped(self):
         await get_redis().set("idempotency:req:src:k1", "not json")
         h = await request_dedup("src", "k1", "t", {"a": 1})
-        assert not h.active and h.replay is None
+        assert not h.active and h.replay_job_id is None
 
     def test_request_hash_is_canonical(self):
         assert request_hash("s", "t", {"a": 1, "b": 2}) == request_hash("s", "t", {"b": 2, "a": 1})
@@ -791,6 +808,27 @@ class TestBackpressure:
         (info,) = await get_redis().xinfo_groups("ingestion_jobs:worker-0")
         assert info["lag"] is None
         assert await get_queue_depth() == 3     # XLEN (4 - 1 deleted); pending is not added again
+
+    async def test_ack_and_delete_keep_the_depth_exact(self):
+        """What the workers do on ACK.  Out of order it makes lag nil; XLEN is then exact."""
+        redis, stream = get_redis(), "ingestion_jobs:worker-0"
+        ids = await _make_stream(stream, 5, deliver=3)
+        for done, left in ((ids[1], 4), (ids[0], 3), (ids[2], 2)):
+            await redis.xack(stream, CONSUMER_GROUP, done)
+            await redis.xdel(stream, done)
+            assert await get_queue_depth() == left
+        await redis.xadd(stream, {"n": 9})
+        (worker_0, *_) = await get_queue_stats()
+        assert worker_0 == {"worker_id": "worker-0", "lag": 3, "pending": 0, "depth": 3, "delayed": 0}
+
+    async def test_delayed_jobs_count_for_admission_but_not_as_depth(self, monkeypatch):
+        await get_redis().zadd("ingestion_jobs:worker-1:delayed", {"a": 1, "b": 2, "c": 3})
+        assert await get_queue_depth() == 0
+        assert [s["delayed"] for s in await get_queue_stats()] == [0, 3, 0, 0]
+        monkeypatch.setattr(settings, "max_queue_depth", 2)
+        with pytest.raises(HTTPException) as exc:
+            await check_backpressure()
+        assert exc.value.status_code == 503
 
     async def test_over_limit_is_503_with_retry_after_30(self, monkeypatch):
         monkeypatch.setattr(settings, "max_queue_depth", 5)

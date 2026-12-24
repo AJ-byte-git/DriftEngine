@@ -29,8 +29,17 @@ Edge cases
 - ``lag`` is nil (Redis cannot compute it after an ``XDEL``/``XTRIM`` past the group's
   position) → that stream falls back to ``XLEN``, an upper bound that already
   includes the pending entries (so ``pending`` is not added on top).
+  Workers delete entries as they acknowledge them, so the stream only holds
+  queued and running jobs and this fallback is exact in practice.
 - Redis unreachable → fail-open: ``check_backpressure`` lets the request through
-  (WARNING, rate-limited).  In Phase 2 nothing is enqueued yet, so the depth is 0.
+  (WARNING, rate-limited); the enqueue step then rejects it with its own 503.
+
+Delayed jobs
+------------
+A job waiting out its ``DB_UNAVAILABLE`` re-queue delay is in the worker's delayed
+set, not in the stream, so it is not part of ``lag + pending``.  It is reported
+separately and **is** counted against ``max_queue_depth``: otherwise a database
+outage would move the backlog out of sight and admission would be unbounded.
 """
 
 from __future__ import annotations
@@ -44,7 +53,12 @@ from redis.exceptions import ResponseError
 from app.cache import get_redis
 from app.config import settings
 from app.gateway import REDIS_OP_TIMEOUT_S, warn_redis_unavailable
-from app.queue.streams import CONSUMER_GROUP, worker_stream_names
+from app.queue.streams import (
+    CONSUMER_GROUP,
+    delayed_set_name,
+    worker_name,
+    worker_stream_names,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,35 +69,50 @@ def _is_missing_key(result: object) -> bool:
     return isinstance(result, ResponseError) and "no such key" in str(result).lower()
 
 
-async def get_queue_depth() -> int:
-    """Total ``lag + pending`` across all worker streams.
+async def get_queue_stats() -> list[dict]:
+    """Per worker: ``{worker_id, lag, pending, depth, delayed}``.
 
-    One pipelined round trip (``XINFO GROUPS`` per stream).  Raises on Redis
-    errors; ``check_backpressure`` is the fail-open entry point.
+    One pipelined round trip.  Raises on Redis errors; ``check_backpressure`` is
+    the fail-open entry point.
     """
     redis = get_redis()
     streams = worker_stream_names()
 
     async with redis.pipeline(transaction=False) as pipe:
-        for stream in streams:
+        for i, stream in enumerate(streams):
             pipe.xinfo_groups(stream)
+            pipe.zcard(delayed_set_name(i))
         results = await pipe.execute(raise_on_error=False)
 
-    depth = 0
-    for stream, result in zip(streams, results):
-        if _is_missing_key(result):
-            continue                      # no such stream
-        if isinstance(result, Exception):
-            raise result
-        group = next((g for g in result if g.get("name") == CONSUMER_GROUP), None)
-        if group is None:
-            continue                      # stream without the consumer group
-        lag = group.get("lag")
-        if lag is None:
-            depth += int(await redis.xlen(stream))   # upper bound; includes pending
-        else:
-            depth += int(lag) + int(group.get("pending") or 0)
-    return depth
+    stats = []
+    for i, stream in enumerate(streams):
+        groups, delayed = results[2 * i], results[2 * i + 1]
+        if _is_missing_key(groups):
+            groups = []                   # no such stream
+        for result in (groups, delayed):
+            if isinstance(result, Exception):
+                raise result
+        lag = pending = 0
+        # A stream without the consumer group counts 0.
+        group = next((g for g in groups if g.get("name") == CONSUMER_GROUP), None)
+        if group is not None:
+            pending = int(group.get("pending") or 0)
+            lag = group.get("lag")
+            if lag is None:
+                lag = max(0, int(await redis.xlen(stream)) - pending)
+        stats.append({
+            "worker_id": worker_name(i),
+            "lag": int(lag),
+            "pending": pending,
+            "depth": int(lag) + pending,
+            "delayed": int(delayed),
+        })
+    return stats
+
+
+async def get_queue_depth() -> int:
+    """Total ``lag + pending`` across all worker streams.  Raises on Redis errors."""
+    return sum(s["depth"] for s in await get_queue_stats())
 
 
 async def check_backpressure() -> None:
@@ -92,13 +121,14 @@ async def check_backpressure() -> None:
     Fail-open: returns normally if Redis is unreachable.
     """
     try:
-        depth = await asyncio.wait_for(get_queue_depth(), timeout=REDIS_OP_TIMEOUT_S)
+        stats = await asyncio.wait_for(get_queue_stats(), timeout=REDIS_OP_TIMEOUT_S)
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 — fail-open
         warn_redis_unavailable("backpressure", "queue depth", exc)
         return
 
+    depth = sum(s["depth"] + s["delayed"] for s in stats)
     if depth > settings.max_queue_depth:
         logger.warning(
             "backpressure: queue depth %d > max %d — rejecting with 503",
@@ -107,7 +137,7 @@ async def check_backpressure() -> None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                f"Ingestion queue is at capacity ({depth} jobs queued or running, "
+                f"Ingestion queue is at capacity ({depth} jobs waiting or running, "
                 f"limit {settings.max_queue_depth}). Retry later."
             ),
             headers={"Retry-After": str(RETRY_AFTER_S)},

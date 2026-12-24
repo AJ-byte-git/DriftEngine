@@ -131,6 +131,7 @@ async def _cleanup_table(table: str) -> None:
         await conn.execute("DELETE FROM schema_migration_log WHERE table_name = %s", (table,))
         await conn.execute("DELETE FROM dlq_ingestion_failures WHERE target_table = %s", (table,))
         await conn.execute("DELETE FROM column_presence_log WHERE table_name = %s", (table,))
+        await conn.execute("DELETE FROM ingestion_jobs WHERE target_table = %s", (table,))
 
 
 def _install_spies(monkeypatch) -> list[str]:
