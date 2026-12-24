@@ -1,0 +1,101 @@
+import { X } from 'lucide-react'
+import { useState } from 'react'
+import type { JSX } from 'react'
+import { NODE_DETAILS } from '../../data/pipeline-details'
+import { LAYER_LABELS, PIPELINE_NODES } from '../../data/pipeline-layout'
+import type { BuildStatus } from '../../types'
+import { resolveCanvasIcon } from './icons'
+
+interface DetailPanelProps {
+  nodeId: string | null
+  onClose: () => void
+}
+
+const STATUS_BADGES: Readonly<Record<BuildStatus, { text: string; color: string }>> = {
+  built: { text: 'Built', color: 'border-[var(--c-success)] text-[var(--c-success)]' },
+  partial: { text: 'Partly built', color: 'border-[var(--c-warning)] text-[var(--c-warning)]' },
+  planned: {
+    text: 'Planned',
+    color: 'border-[var(--c-text-secondary)] text-[var(--c-text-secondary)]',
+  },
+}
+
+const HEADING = 'text-xs font-semibold uppercase tracking-wider text-[var(--c-text-secondary)]'
+const BADGE = 'rounded border px-2 text-xs'
+
+/**
+ * Node information, sliding in over the right edge of the canvas (it does not
+ * push the canvas). Hidden while `nodeId` is null.
+ */
+export default function DetailPanel({ nodeId, onClose }: DetailPanelProps): JSX.Element {
+  // Keep showing the last node while the panel slides out.
+  const [shownId, setShownId] = useState(nodeId)
+  if (nodeId !== null && nodeId !== shownId) setShownId(nodeId)
+
+  const node = PIPELINE_NODES.find((n) => n.id === shownId)
+  const detail = node ? NODE_DETAILS[node.id] : undefined
+  const Icon = node ? resolveCanvasIcon(node.data.icon) : null
+  const open = nodeId !== null
+
+  return (
+    <aside
+      aria-label="Node details"
+      className={`absolute inset-y-0 right-0 z-10 w-80 overflow-y-auto border-l border-[var(--c-border)] bg-[var(--c-bg-surface)] transition-[transform,visibility] duration-200 ease-out motion-reduce:transition-none ${
+        open ? 'visible translate-x-0' : 'invisible translate-x-full'
+      }`}
+    >
+      {node && detail && Icon ? (
+        <div className="space-y-5 p-5">
+          <div className="flex items-start justify-between gap-3">
+            <Icon size={32} className="text-[var(--c-text-secondary)]" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close details"
+              title="Close (Esc)"
+              className="rounded p-1 text-[var(--c-text-secondary)] hover:bg-[var(--c-bg-elevated)] hover:text-white"
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          <div>
+            <h2 className="break-words text-xl font-semibold text-white">{node.data.label}</h2>
+            <p className="mt-1 text-sm text-[var(--c-text-secondary)]">{node.data.sublabel}</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <span className={`${BADGE} border-[var(--c-border)] text-[var(--c-text-primary)]`}>
+                {LAYER_LABELS[node.data.layer]}
+              </span>
+              <span className={`${BADGE} ${STATUS_BADGES[detail.status].color}`}>
+                {STATUS_BADGES[detail.status].text}
+              </span>
+            </div>
+          </div>
+
+          <section>
+            <h3 className={HEADING}>Responsibility</h3>
+            <p className="mt-2 text-sm text-[var(--c-text-primary)]">{detail.responsibility}</p>
+            {detail.note ? (
+              <p className="mt-2 text-sm text-[var(--c-text-secondary)]">{detail.note}</p>
+            ) : null}
+          </section>
+
+          <section>
+            <h3 className={HEADING}>{detail.files.length > 1 ? 'Files' : 'File'}</h3>
+            {detail.files.length > 0 ? (
+              <ul className="mt-2 space-y-1">
+                {detail.files.map((file) => (
+                  <li key={file} className="break-all font-mono text-xs text-[var(--c-text-primary)]">
+                    {file}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-2 text-sm text-[var(--c-text-secondary)]">No file yet.</p>
+            )}
+          </section>
+        </div>
+      ) : null}
+    </aside>
+  )
+}
