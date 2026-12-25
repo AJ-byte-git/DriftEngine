@@ -1,4 +1,11 @@
-import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath, Position } from '@xyflow/react'
+import {
+  BaseEdge,
+  EdgeLabelRenderer,
+  getBezierPath,
+  getSmoothStepPath,
+  Position,
+  useStore,
+} from '@xyflow/react'
 import type { Edge, EdgeProps } from '@xyflow/react'
 import { memo } from 'react'
 import type { JSX } from 'react'
@@ -12,6 +19,51 @@ const BRIDGE_OFFSET_TOP = 44 // over the row, e.g. ddl → memory
 const BRIDGE_OFFSET_BOTTOM = 170 // under the row; clears the stacked workers (re-queue edge)
 const BRIDGE_RADIUS = 16
 const INTERACTION_WIDTH = 20
+const POPUP_GAP = 8 // screen px between the popup and the edge midpoint
+const POPUP_HALF_WIDTH = 128 // half of its max width, plus a margin
+const POPUP_HEADROOM = 90 // closer to the top than this, it opens below the edge
+
+const EDGE_TYPE_LABELS: Readonly<Record<string, string>> = {
+  payload: 'Payload',
+  queue: 'Queue',
+  ddl: 'DDL',
+  semantic: 'Semantic',
+  storage: 'Storage',
+  error: 'Error path',
+  observability: 'Telemetry',
+}
+
+/** Card floating at the midpoint of the selected edge, kept inside the canvas. */
+function EdgePopup({ x, y, data }: { x: number; y: number; data: FlowEdgeData }): JSX.Element {
+  const [panX, panY, zoom] = useStore((s) => s.transform)
+  const width = useStore((s) => s.width)
+  const screenX = x * zoom + panX
+  const insideX = Math.min(Math.max(screenX, POPUP_HALF_WIDTH), width - POPUP_HALF_WIDTH)
+  const shiftedX = x + (insideX - screenX) / zoom
+  const below = y * zoom + panY < POPUP_HEADROOM
+  const anchorY = y + (below ? POPUP_GAP : -POPUP_GAP) / zoom
+
+  return (
+    <EdgeLabelRenderer>
+      <div
+        role="status"
+        className={`nopan pointer-events-auto absolute w-max max-w-[240px] rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-packet-inspector)] px-3 py-2 text-[11px] leading-snug ${
+          below ? 'origin-top' : 'origin-bottom'
+        }`}
+        style={{
+          zIndex: 1000, // above the node cards
+          // Counter-scaled, so the text stays readable at any zoom level.
+          transform: `translate(-50%, ${below ? '0px' : '-100%'}) translate(${shiftedX}px, ${anchorY}px) scale(${1 / zoom})`,
+        }}
+      >
+        <div className="font-semibold text-[var(--c-text-primary)]">
+          {EDGE_TYPE_LABELS[data.colorToken ?? ''] ?? 'Edge'} · {data.sourceLabel} → {data.targetLabel}
+        </div>
+        {data.label ? <div className="mt-1 text-[var(--c-text-secondary)]">{data.label}</div> : null}
+      </div>
+    </EdgeLabelRenderer>
+  )
+}
 
 function FlowEdgeComponent({
   id,
@@ -66,6 +118,7 @@ function FlowEdgeComponent({
           </div>
         </EdgeLabelRenderer>
       ) : null}
+      {selected && data ? <EdgePopup x={labelX} y={labelY} data={data} /> : null}
     </>
   )
 }

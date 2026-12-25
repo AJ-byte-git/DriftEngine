@@ -285,6 +285,8 @@ export interface FlowEdgeData extends Record<string, unknown> {
   label?: string
   active?: boolean // true = fast animation at full opacity
   paused?: boolean // freezes the dashes of an active edge
+  sourceLabel?: string // node names, for the edge popup
+  targetLabel?: string
   colorToken?: string // the token name, e.g. 'payload' — for debug only
 }
 
