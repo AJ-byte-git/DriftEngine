@@ -47,7 +47,11 @@ function FlowEdgeComponent({
         path={path}
         interactionWidth={INTERACTION_WIDTH}
         className={selected ? undefined : animation}
-        style={{ stroke: color, ...(selected ? { strokeWidth: 2 } : {}) }}
+        style={{
+          stroke: color,
+          ...(selected || data?.active ? { strokeWidth: 2 } : {}),
+          ...(data?.active && data.paused ? { animationPlayState: 'paused' } : {}),
+        }}
       />
       {/* Endpoint dots (5 px) stay at full opacity; the dashed path is dimmed. */}
       <circle cx={sourceX} cy={sourceY} r={2.5} fill={color} />

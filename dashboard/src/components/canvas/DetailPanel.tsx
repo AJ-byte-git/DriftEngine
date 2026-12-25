@@ -3,11 +3,17 @@ import { useState } from 'react'
 import type { JSX } from 'react'
 import { NODE_DETAILS } from '../../data/pipeline-details'
 import { LAYER_LABELS, PIPELINE_NODES } from '../../data/pipeline-layout'
-import type { BuildStatus } from '../../types'
+import type { BuildStatus, ScenarioStep } from '../../types'
 import { resolveCanvasIcon } from './icons'
+
+/** The panel is `w-80`; the camera keeps the active node out from under it. */
+export const DETAIL_PANEL_WIDTH = 320
 
 interface DetailPanelProps {
   nodeId: string | null
+  /** The simulation step being shown, or null outside a simulation. */
+  step: ScenarioStep | null
+  stepNumber: number
   onClose: () => void
 }
 
@@ -25,9 +31,15 @@ const BADGE = 'rounded border px-2 text-xs'
 
 /**
  * Node information, sliding in over the right edge of the canvas (it does not
- * push the canvas). Hidden while `nodeId` is null.
+ * push the canvas). Hidden while `nodeId` is null. During a simulation it also
+ * shows the current step's note.
  */
-export default function DetailPanel({ nodeId, onClose }: DetailPanelProps): JSX.Element {
+export default function DetailPanel({
+  nodeId,
+  step,
+  stepNumber,
+  onClose,
+}: DetailPanelProps): JSX.Element {
   // Keep showing the last node while the panel slides out.
   const [shownId, setShownId] = useState(nodeId)
   if (nodeId !== null && nodeId !== shownId) setShownId(nodeId)
@@ -71,6 +83,18 @@ export default function DetailPanel({ nodeId, onClose }: DetailPanelProps): JSX.
               </span>
             </div>
           </div>
+
+          {step ? (
+            <section
+              aria-live="polite"
+              className="rounded-md border border-[var(--c-border-node-active)] bg-[var(--c-bg-node-active)] p-3"
+            >
+              <h3 className={HEADING}>
+                Step {stepNumber} · {step.label}
+              </h3>
+              <p className="mt-2 break-words text-sm text-[var(--c-text-primary)]">{step.detailNote}</p>
+            </section>
+          ) : null}
 
           <section>
             <h3 className={HEADING}>Responsibility</h3>

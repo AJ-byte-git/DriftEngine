@@ -257,7 +257,7 @@ export type NodeLayer =
   | 'storage'
   | 'observability'
 
-export type NodeVisualState = 'idle' | 'active' | 'visited' | 'error' | 'selected'
+export type NodeVisualState = 'idle' | 'active' | 'visited' | 'error' | 'success'
 
 /**
  * Extra (invisible) handle ids on every canvas node. The default handles —
@@ -274,6 +274,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   icon: string // Lucide icon name, looked up at render time
   layer: NodeLayer
   visualState?: NodeVisualState
+  selected?: boolean // cyan border, on top of whatever visualState shows
   tooltip?: string // native title text shown on hover
   // populated during realtime polling or simulation:
   activeEdgeColor?: string
@@ -283,6 +284,7 @@ export interface FlowEdgeData extends Record<string, unknown> {
   color: string // a --c-edge-* CSS variable reference, e.g. 'var(--c-edge-payload)'
   label?: string
   active?: boolean // true = fast animation at full opacity
+  paused?: boolean // freezes the dashes of an active edge
   colorToken?: string // the token name, e.g. 'payload' — for debug only
 }
 
