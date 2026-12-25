@@ -11,6 +11,8 @@ Orchestration:
   1. If ddl_proposal is non-empty and contains DDL (not INSERT):
        a. Build semantic_note from SemanticContext graph hints.
        b. Run all DDL proposals via ddl_runner.run_all_ddl().
+          Each statement commits on its own, so the schema cache is invalidated
+          whether the run succeeds or a later statement fails.
           After they commit, write the DDL-dedup cache key
           (app.gateway.idempotency.ddl_dedup_store).
        c. On DDLExecutionError → set execution_error, route to healing.
@@ -28,6 +30,7 @@ Rules:
 import json
 import logging
 
+from app.cache.schema_cache import invalidate_schema
 from app.db.connection import get_connection
 from app.execution.ddl_runner import DDLExecutionError, run_all_ddl
 from app.execution.insert_builder import build_insert
@@ -105,6 +108,12 @@ async def execution_node(state: GraphState) -> GraphState:
                     "insert_statement": None,
                     "execution_error": insert_err,
                 }
+            finally:
+                # Also reached when a later statement failed: the earlier ones
+                # have already committed.
+                await invalidate_schema(
+                    target_table, *(p.target_table for p in ddl_proposals)
+                )
 
         # ── Step 2: Build INSERT (always fresh schema re-query) ───────────────
         try:

@@ -7,7 +7,9 @@ Rules (from AGENT.md ## SemanticAnalysisAgent Node):
 - Query vector_semantic_graph for source_table = target_table OR
   related_table = target_table.
 - Also check FK candidates: if any drift column ends with _id, query for
-  tables where a column named 'id' exists.
+  tables where a column named 'id' exists.  Candidate schemas are read through
+  the Redis schema cache (app/cache/schema_cache.py); this module is its only
+  reader.
 - Return list[GraphHint] — empty list if none found.
 - Do NOT write to vector_semantic_graph here — writing is MemoryAgent's job.
 - All DB access parameterized — no f-strings with values.
@@ -20,11 +22,25 @@ import logging
 
 from psycopg import AsyncConnection
 
+from app.cache.schema_cache import get_schema, set_schema
+from app.inspector.catalog import get_columns
 from app.inspector.drift import DriftItem
 
 logger = logging.getLogger(__name__)
 
 from app.semantic.rag_retriever import GraphHint
+
+
+async def _column_types(table_name: str, db_conn: AsyncConnection) -> dict[str, str]:
+    """Cache-aside ``{column_name: data_type}``; empty if the table does not exist."""
+    cached = await get_schema(table_name)
+    if cached is not None:
+        return cached
+    columns = {
+        c.column_name: c.data_type for c in await get_columns(table_name, db_conn)
+    }
+    await set_schema(table_name, columns)  # an empty map is not stored
+    return columns
 
 
 async def get_graph_hints(
@@ -88,19 +104,7 @@ async def get_graph_hints(
             if key in seen:
                 continue
             try:
-                cur = await db_conn.execute(
-                    """
-                    SELECT 1
-                    FROM information_schema.columns
-                    WHERE table_schema = 'public'
-                      AND table_name   = %s
-                      AND column_name  = 'id'
-                    LIMIT 1
-                    """,
-                    (candidate_table,),
-                )
-                row = await cur.fetchone()
-                if row is not None:
+                if "id" in await _column_types(candidate_table, db_conn):
                     seen.add(key)
                     hints.append(GraphHint(
                         source_table=target_table,
