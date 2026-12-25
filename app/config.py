@@ -102,6 +102,11 @@ class Settings(BaseSettings):
     # Example: SOURCE_ADAPTERS={"crm":"nested_json","iot":"key_value"}
     source_adapters: dict[str, Literal["flat_json", "nested_json", "key_value"]] = {}
 
+    # ── Schema cache (Phase 5) ────────────────────────────────────────────────
+    # TTL of schema_cache:{table} (app/cache/schema_cache.py).  Bounds how long
+    # the semantic layer can see a stale schema.
+    schema_cache_ttl_s: int = Field(default=30, ge=1)
+
     # ── Job queue and workers (Phase 3) ───────────────────────────────────────
     # TTL of job:{id}:* keys.  Must outlive idempotency_req_ttl_s.
     job_ttl_s: int = 172800
