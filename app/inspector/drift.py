@@ -85,7 +85,7 @@ import re as _re
 # they produce NO_DRIFT against an existing TIMESTAMPTZ column rather than
 # a false TYPE_CONFLICT.
 _ISO8601_PATTERN = _re.compile(
-    r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
+    r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})'
 )
 
 
@@ -113,7 +113,8 @@ def infer_pg_type(value: object) -> str | None:
     if isinstance(value, float):
         return "DOUBLE PRECISION"
     if isinstance(value, str):
-        if _ISO8601_PATTERN.match(value):
+        # fullmatch: ``$`` would also accept a trailing newline.
+        if _ISO8601_PATTERN.fullmatch(value):
             return "TIMESTAMPTZ"
         return "TEXT"
     if isinstance(value, dict):
