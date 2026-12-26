@@ -6,7 +6,6 @@ import type {
   DatabaseList,
   HealthStatus,
   IngestAccepted,
-  IngestRequest,
   IngestResponse,
   JobRecord,
   Stats,
@@ -24,6 +23,14 @@ const http = axios.create({
 
 // A job lookup is a quick read, repeated by the poller: a hung one must not block it.
 const JOB_TIMEOUT_MS = 10_000
+
+// An ingest body is sent exactly as written. Re-serialising it would drop duplicate
+// keys and round large integers before the API saw them, and axios trims a JSON
+// string unless its transform is replaced.
+const RAW_JSON = {
+  headers: { 'Content-Type': 'application/json' },
+  transformRequest: [(body: string) => body],
+}
 
 export function isNotFound(err: unknown): boolean {
   return axios.isAxiosError(err) && err.response?.status === 404
@@ -112,14 +119,14 @@ export const api = {
   },
 
   /** POST /ingest/sync — waits for the job; POST /ingest only returns 202 + job_id */
-  ingest: async (req: IngestRequest): Promise<IngestResponse> => {
-    const res = await http.post<IngestResponse>('/ingest/sync', req)
+  ingest: async (body: string): Promise<IngestResponse> => {
+    const res = await http.post<IngestResponse>('/ingest/sync', body, RAW_JSON)
     return res.data
   },
 
   /** POST /ingest — enqueues and returns at once; follow the job with getJob */
-  enqueue: async (req: IngestRequest): Promise<IngestAccepted> => {
-    const res = await http.post<IngestAccepted>('/ingest', req)
+  enqueue: async (body: string): Promise<IngestAccepted> => {
+    const res = await http.post<IngestAccepted>('/ingest', body, RAW_JSON)
     return res.data
   },
 

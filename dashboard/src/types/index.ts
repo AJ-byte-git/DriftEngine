@@ -99,11 +99,6 @@ export interface AnalysisHistoryResponse {
 
 // ── Ingest ────────────────────────────────────────────────────────────────────
 
-export interface IngestRequest {
-  table: string
-  payload: Record<string, unknown>
-}
-
 // ── Execution Trace types ─────────────────────────────────────────────────────
 
 export interface TraceDriftItem {

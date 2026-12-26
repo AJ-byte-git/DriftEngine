@@ -306,7 +306,7 @@ export default function PayloadTester() {
     const ts = new Date().toISOString()
     setSentAt(ts)
     try {
-      const res = await api.ingest(parsed)
+      const res = await api.ingest(rawText)
       setResult(res)
       await queryClient.invalidateQueries({ queryKey: ['history', 'etl_db', parsed.table] })
       if (res.terminal_status === 'SUCCESS') {
@@ -320,8 +320,7 @@ export default function PayloadTester() {
         })
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Request failed — is the API running?'
-      setSendError(msg)
+      setSendError(apiErrorMessage(err))
       toast.error('Ingest request failed')
     } finally {
       setSending(false)
@@ -335,7 +334,7 @@ export default function PayloadTester() {
     setSendError(null)
     setResult(null)
     try {
-      const { job_id } = await api.enqueue(parsed)
+      const { job_id } = await api.enqueue(rawText)
       navigate(`/pipeline?job=${encodeURIComponent(job_id)}`)
     } catch (err: unknown) {
       setSendError(apiErrorMessage(err))
