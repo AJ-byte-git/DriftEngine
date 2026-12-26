@@ -189,8 +189,50 @@ def _np(table, payload, source="default") -> NormalizedPayload:
 class TestSchemaNormalizer:
 
     def test_valid_is_returned_unchanged(self):
-        n = _np("orders_2", {"a": 1})
-        assert schema_normalizer.validate(n) is n
+        n = _np("orders_2", {"b": 1, "a": None}, "crm")
+        got = schema_normalizer.validate(n)
+        assert got == n and list(got.payload) == ["b", "a"]
+
+    def test_table_and_top_level_keys_are_lower_cased(self):
+        value = {"innerKey": 1, "innerkey": 2, "not an identifier": [{"Deep": 1}]}
+        n = _np("Orders", {"userName": value, "ID": 1})
+        got = schema_normalizer.validate(n)
+        assert got.target_table == "orders"
+        assert got.payload == {"username": value, "id": 1}
+        assert got.payload["username"] is value          # nested keys are data
+        assert list(n.payload) == ["userName", "ID"]     # the input is not modified
+
+    @pytest.mark.parametrize("key", [
+        "", " ", "1a", "a b", "a-b", "a.b", "a\n", "\n", "a\x00", "ünï", "K\u212a", 'q"t', "$1", "a;",
+        "note TEXT; DROP TABLE demo_victim; --", "k" * 64,
+    ])
+    def test_unsafe_key_is_named(self, key):
+        with pytest.raises(PayloadValidationError) as exc:
+            schema_normalizer.validate(_np("t", {"ok": 1, key: 1}))
+        assert exc.value.status_code == 422
+        assert repr(key) in exc.value.detail
+
+    def test_a_huge_key_is_cut_in_the_message(self):
+        with pytest.raises(PayloadValidationError) as exc:
+            schema_normalizer.validate(_np("t", {"k" * 100_000: 1}))
+        assert len(exc.value.detail) < 300
+
+    def test_63_characters_is_the_limit(self):
+        schema_normalizer.validate(_np("t" * 63, {"k" * 63: 1}))
+        with pytest.raises(PayloadValidationError):
+            schema_normalizer.validate(_np("t" * 64, {"a": 1}))
+
+    @pytest.mark.parametrize("keys", [("userName", "username"), ("A", "a"), ("aB", "x", "Ab")])
+    def test_keys_that_collide_after_lower_casing(self, keys):
+        with pytest.raises(PayloadValidationError) as exc:
+            schema_normalizer.validate(_np("t", dict.fromkeys(keys, 1)))
+        assert repr(keys[0]) in exc.value.detail and repr(keys[-1]) in exc.value.detail
+
+    @pytest.mark.parametrize("table", ["ingestion_jobs", "Schema_Migration_Log", "pg_authid"])
+    def test_system_tables_are_rejected(self, table):
+        with pytest.raises(PayloadValidationError) as exc:
+            schema_normalizer.validate(_np(table, {"a": 1}))
+        assert "system table" in exc.value.detail
 
     @pytest.mark.parametrize("table", ["a", "_x", "Orders", "t1", "a_b_c"])
     def test_valid_identifiers(self, table):
