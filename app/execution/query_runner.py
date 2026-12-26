@@ -8,6 +8,8 @@ Rules (from AGENT.md ## ExecutionAgent Node):
 - On success: return inserted row id.
 - On exception: raise InsertExecutionError with pg_error_message and pg_traceback.
 - sql and bound_values are always the matched pair from InsertStatement.
+- The statement is checked again here (one plain INSERT) and sent through
+  execute_single: healing passes LLM-written SQL to this function.
 - Each attempt runs in its own savepoint (H1): a failed INSERT never leaves the
   connection's transaction aborted.
 """
@@ -19,7 +21,9 @@ import traceback as tb_module
 
 from psycopg import AsyncConnection
 
+from app.db.connection import execute_single
 from app.execution.insert_builder import InsertStatement
+from app.validation.allowlist import check_insert
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +68,12 @@ async def execute_insert(
     """
     logger.debug("execute_insert: sql=%s", stmt.sql)
 
+    allowed = check_insert(stmt.sql)
+    if not allowed.passed:
+        logger.error("execute_insert: refused %r: %s", stmt.sql, allowed.failure_reason)
+        message = f"INSERT refused: {allowed.failure_reason}"
+        raise InsertExecutionError(message=message, pg_error_message=message)
+
     try:
         # Savepoint per attempt (H1): inside the connection's open transaction
         # conn.transaction() is a SAVEPOINT, so a failed INSERT rolls back only
@@ -71,7 +81,7 @@ async def execute_insert(
         # still write the DLQ row on this same connection.  Work done earlier in
         # the transaction is untouched.
         async with conn.transaction():
-            cur = await conn.execute(stmt.sql, stmt.bound_values)
+            cur = await execute_single(conn, stmt.sql, stmt.bound_values)
             row = await cur.fetchone()
 
             if row is None:

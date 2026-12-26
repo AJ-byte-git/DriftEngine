@@ -5,7 +5,7 @@ Stage 1 of the ValidationAgent: pglast AST parse.
 
 Rules (from AGENT.md ## ValidationAgent Node):
 - Parse using pglast.
-- Reject if parse fails, empty, or whitespace-only.
+- Reject if parse fails, empty, whitespace-only, or more than one statement.
 - failure_stage: "SYNTAX"
 - Returns ValidationResult — never raises exceptions out of this module.
 - No knowledge of LLM, DLQ, or schema_migration_log.
@@ -37,6 +37,7 @@ def check_syntax(sql: str) -> ValidationResult:
     Rejects:
       - Empty or whitespace-only strings.
       - Strings that pglast cannot parse (malformed SQL).
+      - More than one statement ("a; b").
 
     Args:
         sql: The SQL statement to validate.
@@ -70,6 +71,12 @@ def check_syntax(sql: str) -> ValidationResult:
             return ValidationResult(
                 passed=False,
                 failure_reason="pglast returned empty parse tree",
+                failure_stage="SYNTAX",
+            )
+        if len(tree) != 1:
+            return ValidationResult(
+                passed=False,
+                failure_reason=f"Expected exactly one SQL statement, found {len(tree)}",
                 failure_stage="SYNTAX",
             )
         logger.debug("check_syntax: passed")

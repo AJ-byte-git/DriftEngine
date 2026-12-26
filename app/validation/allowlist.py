@@ -1,183 +1,277 @@
 """
 app/validation/allowlist.py
 ────────────────────────────
-Stage 2 of the ValidationAgent: AST-based statement type gate.
+Stage 2 of the ValidationAgent: AST-based statement gate.
 
-Rules (from AGENT.md ## ValidationAgent Node):
-- Extract statement type from AST — NOT string matching.
-- Permit ONLY:
-    ALTER TABLE ... ADD COLUMN ...
-    ALTER TABLE ... ALTER COLUMN ... TYPE ...
-    INSERT INTO ...
-- Reject unconditionally:
-    DROP, TRUNCATE, DELETE, UPDATE, CREATE, GRANT, REVOKE, COPY, SET, DO
-- failure_stage: "ALLOWLIST"
-- Returns ValidationResult — never raises.
+The SQL that arrives here was written by the rule engine, by ``insert_builder`` or by an
+LLM whose prompt contained payload content, so nothing about it is trusted.  Permitted:
 
-pglast AST node types used:
-  AlterTableStmt  → ALTER TABLE statements
-    AlterTableCmd subtype:
-      AT_AddColumn  (14) → ADD COLUMN
-      AT_AlterColumnType (0) → ALTER COLUMN TYPE
-  InsertStmt      → INSERT INTO
+    ALTER TABLE t ADD COLUMN c type [DEFAULT expr] [NULL | NOT NULL]
+    ALTER TABLE t ALTER COLUMN c TYPE type [USING c::type]
+    INSERT INTO t (c, ...) VALUES (expr, ...) [RETURNING expr, ...]
+
+- Exactly one statement, and exactly one ALTER TABLE subcommand.
+- *t* is an unqualified (or ``public``) ordinary table that may be an ingest target.
+- *expr* is built from constants, parameters, columns, casts, operators and a short list
+  of pure functions.  No subqueries and no other function calls, so a statement can
+  neither read other tables or files nor have side effects.
+- INSERT: one row, no WITH, no ON CONFLICT.
+
+``check_ddl_target`` and ``check_insert`` also compare the statement with what it
+was generated for.  Everything is checked on the AST, never by string matching.
+
+failure_stage is always "ALLOWLIST".  Returns ValidationResult and never raises.
 """
 
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Iterator
+from typing import Any
 
+from pglast import ast
+
+from app.db.identifiers import check_target_table, is_canonical_identifier
 from app.validation.syntax import ValidationResult, get_parse_tree
 
 logger = logging.getLogger(__name__)
 
-# pglast AlterTableCmd subtype constants
-# These are stable across PostgreSQL versions supported by pglast.
-_AT_ADD_COLUMN       = "AT_AddColumn"
-_AT_ALTER_COLUMN_TYPE = "AT_AlterColumnType"
-
-# Permitted top-level AST node types → human-readable label
-_PERMITTED_NODES: dict[str, str] = {
-    "AlterTableStmt": "ALTER TABLE",
-    "InsertStmt":     "INSERT INTO",
-}
-
-# Blocked statement node types — detected and explicitly rejected
-_BLOCKED_NODES: frozenset[str] = frozenset({
-    "DropStmt",
-    "TruncateStmt",
-    "DeleteStmt",
-    "UpdateStmt",
-    "CreateStmt",
-    "GrantStmt",
-    "RevokeStmt",       # covered by GrantStmt is_grant=False in pglast
-    "CopyStmt",
-    "VariableSetStmt",  # SET
-    "DoStmt",
-    "TransactionStmt",
-    "CreateTableAsStmt",
-    "CreateIndexStmt",
-    "AlterTableMoveAllStmt",
-    "VacuumStmt",
-    "ExplainStmt",
-    "SelectStmt",
-    "CreateExtensionStmt",
+# AST nodes an expression may contain.  Everything else (SubLink, SelectStmt, ...) is
+# rejected; FuncCall and TypeName are looked at more closely in _check_expression.
+_EXPRESSION_NODES = frozenset({
+    "A_Const", "Integer", "Float", "Boolean", "String", "BitString",
+    "ParamRef", "ColumnRef", "A_Star", "SetToDefault", "SQLValueFunction",
+    "TypeCast", "TypeName", "A_Expr", "BoolExpr", "NullTest", "BooleanTest",
+    "CoalesceExpr", "MinMaxExpr", "CaseExpr", "CaseWhen", "A_ArrayExpr", "FuncCall",
 })
 
+# Built-in functions without side effects that a conversion may need.
+_PURE_FUNCTIONS = frozenset({
+    "abs", "btrim", "ceil", "date_trunc", "floor", "jsonb_build_object", "left", "lower",
+    "ltrim", "now", "replace", "right", "round", "rtrim", "substr", "substring",
+    "timezone", "to_char", "to_date", "to_json", "to_jsonb", "to_number", "to_timestamp",
+    "trunc", "upper",
+})
 
-def _get_top_node_type(tree) -> str | None:
-    """Extract the top-level AST node type string from a pglast parse tree."""
+_COLUMN_CONSTRAINTS = frozenset({"CONSTR_NULL", "CONSTR_NOTNULL", "CONSTR_DEFAULT"})
+
+# The parts of a SelectStmt that a plain VALUES list leaves empty.
+_SELECT_CLAUSES = (
+    "distinctClause", "intoClause", "targetList", "fromClause", "whereClause", "groupClause",
+    "havingClause", "windowClause", "sortClause", "limitOffset", "limitCount",
+    "lockingClause", "withClause", "larg", "rarg",
+)
+
+
+class _Rejected(Exception):
+    """The statement is not permitted; the message is the failure reason."""
+
+
+# ── AST helpers ───────────────────────────────────────────────────────────────
+
+def _kind(node: Any) -> str:
+    return type(node).__name__
+
+
+def _walk(node: Any) -> Iterator[Any]:
+    """*node* and every AST node below it."""
+    if isinstance(node, (tuple, list)):
+        for item in node:
+            yield from _walk(item)
+    elif isinstance(node, ast.Node):
+        yield node
+        for slot in node:
+            yield from _walk(getattr(node, slot))
+
+
+def _names(parts: Any) -> list[str]:
+    """The strings of a qualified name (``pg_catalog.numeric``)."""
+    return [part.sval for part in parts]
+
+
+def _check_builtin(parts: Any, what: str) -> str:
+    """The last part of a name that is unqualified or in ``pg_catalog``."""
+    names = _names(parts)
+    if len(names) > 2 or (len(names) == 2 and names[0] != "pg_catalog"):
+        raise _Rejected(f"{what} {'.'.join(names)!r} is not a built-in")
+    return names[-1]
+
+
+def _check_expression(expression: Any) -> None:
+    for node in _walk(expression):
+        kind = _kind(node)
+        if kind not in _EXPRESSION_NODES:
+            raise _Rejected(f"{kind} is not permitted in an expression")
+        if kind == "TypeName":
+            _check_builtin(node.names, "Type")
+        elif kind == "FuncCall":
+            function = _check_builtin(node.funcname, "Function")
+            if function not in _PURE_FUNCTIONS:
+                raise _Rejected(f"Function {function!r} is not permitted")
+
+
+def _check_using(expression: Any, column: str) -> None:
+    """USING may only cast the column itself: ``USING NULL`` would erase its values."""
+    _check_expression(expression)
+    while _kind(expression) == "TypeCast" and not expression.typeName.typmods:
+        expression = expression.arg
+    if _kind(expression) != "ColumnRef" or [
+        getattr(part, "sval", None) for part in expression.fields
+    ] != [column]:
+        raise _Rejected("USING may only cast the column itself")
+
+
+def _check_relation(relation: Any) -> str:
+    """The table name, if it is one that may be an ingest target."""
+    if relation.catalogname or relation.schemaname not in (None, "public"):
+        raise _Rejected("The table must be in the public schema")
     try:
-        if not tree:
-            return None
-        stmt = tree[0]
-        # pglast returns RawStmt wrappers in newer versions
-        if hasattr(stmt, "stmt"):
-            inner = stmt.stmt
-        elif isinstance(stmt, dict):
-            # Older pglast returns dicts
-            raw = stmt.get("RawStmt", {})
-            inner_dict = raw.get("stmt", {})
-            if inner_dict:
-                return next(iter(inner_dict.keys()), None)
-            return None
-        else:
-            inner = stmt
-
-        return type(inner).__name__
-    except Exception as exc:
-        logger.debug("_get_top_node_type: failed to extract node type — %s", exc)
-        return None
+        check_target_table(relation.relname)
+    except ValueError as exc:
+        raise _Rejected(str(exc)) from exc
+    return relation.relname
 
 
-def _get_alter_table_cmd_types(tree) -> list[str]:
-    """Return the list of AlterTableCmd subtype names from an AlterTableStmt."""
+# ── Statements ────────────────────────────────────────────────────────────────
+
+def _check_alter_table(stmt: Any) -> tuple[str, str, str]:
+    """(operation, table, column) of a permitted ALTER TABLE."""
+    if stmt.objtype.name != "OBJECT_TABLE":
+        raise _Rejected("Only ordinary tables can be altered")
+    table = _check_relation(stmt.relation)
+
+    commands = stmt.cmds or ()
+    for command in commands:
+        if command.subtype.name not in ("AT_AddColumn", "AT_AlterColumnType"):
+            raise _Rejected(
+                f"ALTER TABLE subcommand {command.subtype.name!r} is not permitted. "
+                "Only ADD COLUMN and ALTER COLUMN TYPE are allowed."
+            )
+    if len(commands) != 1:
+        raise _Rejected(f"Expected exactly one ALTER TABLE subcommand, found {len(commands)}")
+    command = commands[0]
+    definition = command.def_
+
+    _check_expression(definition.typeName)
+    if command.subtype.name == "AT_AlterColumnType":
+        if definition.raw_default is not None:
+            _check_using(definition.raw_default, command.name)
+        return "ALTER_COLUMN_TYPE", table, command.name
+
+    for constraint in definition.constraints or ():
+        if constraint.contype.name not in _COLUMN_CONSTRAINTS:
+            raise _Rejected(f"Column constraint {constraint.contype.name!r} is not permitted")
+        _check_expression(constraint.raw_expr)          # DEFAULT
+    return "ADD_COLUMN", table, definition.colname
+
+
+def _check_insert(stmt: Any) -> tuple[str, str, list[str]]:
+    """("INSERT", table, columns) of a permitted INSERT."""
+    table = _check_relation(stmt.relation)
+    if stmt.withClause:
+        raise _Rejected("INSERT ... WITH is not permitted")
+    if stmt.onConflictClause:
+        raise _Rejected("INSERT ... ON CONFLICT is not permitted")
+
+    source = stmt.selectStmt
+    if (
+        _kind(source) != "SelectStmt"
+        or any(getattr(source, clause) for clause in _SELECT_CLAUSES)
+        or len(source.valuesLists or ()) != 1
+    ):
+        raise _Rejected("INSERT must have exactly one row of VALUES")
+    if not stmt.cols:
+        raise _Rejected("INSERT must name its columns")
+    if any(target.indirection for target in stmt.cols):
+        raise _Rejected("INSERT columns must be plain names")
+    if len(stmt.cols) != len(source.valuesLists[0]):
+        raise _Rejected("INSERT must have one value per column")
+
+    _check_expression(source.valuesLists[0])
+    for target in stmt.returningList or ():
+        _check_expression(target.val)
+    return "INSERT", table, [target.name for target in stmt.cols]
+
+
+def _inspect(sql: str) -> tuple[str, str, Any]:
+    """Check *sql* and return (operation, table, column or columns).  Raises _Rejected."""
+    # The parser sees %s as $n, as PostgreSQL will.  Any other % would be rewritten by
+    # psycopg but not here, and the checked text would not be the executed text.
+    if re.search(r"%(?!s)", sql):
+        raise _Rejected("'%' is only permitted in a %s placeholder")
+    tree = get_parse_tree(sql)
+    if not tree:
+        raise _Rejected("Could not parse SQL for allowlist check")
+    if len(tree) != 1:
+        raise _Rejected(f"Expected exactly one SQL statement, found {len(tree)}")
+
+    stmt = tree[0].stmt
+    if _kind(stmt) == "InsertStmt":
+        return _check_insert(stmt)
+    if _kind(stmt) == "AlterTableStmt":
+        if "%" in sql:
+            raise _Rejected("'%' is not permitted in DDL")      # DDL runs without parameters
+        return _check_alter_table(stmt)
+    raise _Rejected(f"Statement type {_kind(stmt)!r} is not permitted")
+
+
+# ── Public checks ─────────────────────────────────────────────────────────────
+
+def _result(check, *args: Any) -> ValidationResult:
     try:
-        stmt = tree[0]
-        if hasattr(stmt, "stmt"):
-            alter = stmt.stmt
-        else:
-            return []
-
-        cmds = alter.cmds
-        if cmds is None:
-            return []
-
-        result = []
-        for cmd in cmds:
-            subtype = getattr(cmd, "subtype", None)
-            if subtype is not None:
-                result.append(subtype.name if hasattr(subtype, "name") else str(subtype))
-        return result
-    except Exception as exc:
-        logger.debug("_get_alter_table_cmd_types: %s", exc)
-        return []
+        check(*args)
+    except _Rejected as exc:
+        reason = str(exc)
+    except Exception as exc:  # noqa: BLE001 — an AST we do not understand is not permitted
+        logger.warning("allowlist: could not inspect statement (%s: %s)", type(exc).__name__, exc)
+        reason = f"Could not inspect statement: {type(exc).__name__}"
+    else:
+        return ValidationResult(passed=True)
+    logger.debug("allowlist: rejected: %s", reason)
+    return ValidationResult(passed=False, failure_reason=reason, failure_stage="ALLOWLIST")
 
 
 def check_allowlist(sql: str) -> ValidationResult:
-    """Check *sql* against the permitted statement type allowlist.
+    """Is *sql* one permitted statement?  Says nothing about whether it is the right one."""
+    return _result(_inspect, sql)
 
-    Must be called after check_syntax() — assumes *sql* is parseable.
 
-    Args:
-        sql: A syntactically valid SQL string.
+def check_ddl_target(
+    sql: str, table: str, column: str, *, allow_shadow: bool = False
+) -> ValidationResult:
+    """``check_allowlist``, and *sql* is DDL for exactly *table*.*column*.
 
-    Returns:
-        ValidationResult with passed=True if the statement is permitted,
-        or passed=False with failure_stage="ALLOWLIST" if blocked.
+    *allow_shadow* (TYPE_CONFLICT only) also permits adding ``{column}_{suffix}``, the
+    naming that ddl_node's shadow-column guard relies on.
     """
-    tree = get_parse_tree(sql)
-    if tree is None:
-        return ValidationResult(
-            passed=False,
-            failure_reason="Could not parse SQL for allowlist check",
-            failure_stage="ALLOWLIST",
+    def check() -> None:
+        operation, found_table, found_column = _inspect(sql)
+        if operation == "INSERT":
+            raise _Rejected("Expected ALTER TABLE, found INSERT")
+        if found_table != table:
+            raise _Rejected(f"DDL is for table {found_table!r}, expected {table!r}")
+        shadow = (
+            allow_shadow and operation == "ADD_COLUMN" and found_column.startswith(f"{column}_")
         )
+        if not is_canonical_identifier(found_column) or not (found_column == column or shadow):
+            raise _Rejected(f"DDL is for column {found_column!r:.100}, expected {column!r:.100}")
 
-    node_type = _get_top_node_type(tree)
-    logger.debug("check_allowlist: node_type=%s", node_type)
+    return _result(check)
 
-    # ── Explicit block list ───────────────────────────────────────────────────
-    if node_type in _BLOCKED_NODES:
-        return ValidationResult(
-            passed=False,
-            failure_reason=f"Statement type {node_type!r} is not permitted",
-            failure_stage="ALLOWLIST",
-        )
 
-    # ── INSERT INTO ───────────────────────────────────────────────────────────
-    if node_type == "InsertStmt":
-        logger.debug("check_allowlist: passed — INSERT INTO")
-        return ValidationResult(passed=True)
+def check_insert(sql: str, table: str | None = None) -> ValidationResult:
+    """``check_allowlist``, and *sql* is an INSERT (into exactly *table*, if given)."""
+    def check() -> None:
+        operation, found_table, _ = _inspect(sql)
+        if operation != "INSERT":
+            raise _Rejected("Expected INSERT, found ALTER TABLE")
+        if table is not None and found_table != table:
+            raise _Rejected(f"INSERT is into table {found_table!r}, expected {table!r}")
 
-    # ── ALTER TABLE ───────────────────────────────────────────────────────────
-    if node_type == "AlterTableStmt":
-        cmd_types = _get_alter_table_cmd_types(tree)
-        logger.debug("check_allowlist: AlterTableStmt cmd_types=%s", cmd_types)
+    return _result(check)
 
-        for cmd_type in cmd_types:
-            if cmd_type not in (_AT_ADD_COLUMN, _AT_ALTER_COLUMN_TYPE):
-                return ValidationResult(
-                    passed=False,
-                    failure_reason=(
-                        f"ALTER TABLE subcommand {cmd_type!r} is not permitted. "
-                        f"Only ADD COLUMN and ALTER COLUMN TYPE are allowed."
-                    ),
-                    failure_stage="ALLOWLIST",
-                )
 
-        if not cmd_types:
-            return ValidationResult(
-                passed=False,
-                failure_reason="ALTER TABLE statement has no recognised subcommands",
-                failure_stage="ALLOWLIST",
-            )
-
-        logger.debug("check_allowlist: passed — ALTER TABLE")
-        return ValidationResult(passed=True)
-
-    # ── Unknown / unpermitted node type ───────────────────────────────────────
-    return ValidationResult(
-        passed=False,
-        failure_reason=f"Statement type {node_type!r} is not on the permitted list",
-        failure_stage="ALLOWLIST",
-    )
+def insert_columns(sql: str) -> list[str]:
+    """Column names of an INSERT that has passed ``check_insert``."""
+    return _inspect(sql)[2]

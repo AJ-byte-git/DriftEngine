@@ -1,50 +1,82 @@
 """
 app/ingestion/schema_normalizer.py
 ──────────────────────────────────
-Validates an adapter's output before it enters the gateway layer
+Validates and normalizes an adapter's output before it enters the gateway layer
 (plan.md § Layer 1).  Every adapter goes through the same checks:
 
-- ``target_table`` — a non-empty string that is a safe SQL identifier (the same
-  rule the inspector applies: ``[A-Za-z_][A-Za-z0-9_]*``).
-- ``payload``      — a non-empty ``dict``.
+- ``target_table``: a safe SQL identifier (``[A-Za-z_][A-Za-z0-9_]{0,62}``) that is not
+  one of DriftEngine's own tables or a PostgreSQL ``pg_*`` name.
+- ``payload``: a non-empty ``dict`` whose top-level keys are safe SQL identifiers and
+  stay distinct after lower-casing.
 
-Violations raise ``PayloadValidationError`` (HTTP 422).  The first two messages
-are the ones ``/ingest`` has always returned.
+The table name and the top-level keys come back **lower-cased**, because they become
+unquoted SQL identifiers and PostgreSQL folds those.  Everything after this point (rate
+limit, idempotency hash, stream assignment, job record, graph) sees only that form.
+Keys inside nested objects are data and are left alone.
+
+Violations raise ``PayloadValidationError`` (HTTP 422) naming the table or key.
 """
 
 from __future__ import annotations
 
-import re
+import dataclasses
+from typing import Any
 
+from app.db.identifiers import IDENTIFIER_RULE, is_reserved_table, is_safe_identifier
 from app.ingestion.errors import PayloadValidationError
 from app.ingestion.models import NormalizedPayload
-from app.inspector.catalog import _validate_identifier  # the existing identifier rule
 
 __all__ = ["NormalizedPayload", "validate"]
 
-# Same rule as the inspector's, but anchored with fullmatch: the inspector's
-# ``re.match(r"^...$")`` lets a trailing newline through ("orders\n"), because
-# ``$`` also matches just before a final "\n".
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+def _shown(name: str) -> str:
+    """*name* quoted for an error message; a long one is cut."""
+    return repr(name if len(name) <= 80 else name[:80] + "…")
+
+
+def _normalize_table(table: Any) -> str:
+    if not isinstance(table, str) or not table.strip():
+        raise PayloadValidationError("Field 'table' must be a non-empty string.")
+    if not is_safe_identifier(table):
+        raise PayloadValidationError(
+            f"Table name {_shown(table)} is not safe for use as an SQL identifier: "
+            f"it must match {IDENTIFIER_RULE}."
+        )
+    if is_reserved_table(table):
+        raise PayloadValidationError(
+            f"Table {_shown(table)} is a system table and cannot be an ingest target."
+        )
+    return table.lower()
+
+
+def _normalize_keys(payload: dict[Any, Any]) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
+    original: dict[str, str] = {}
+    for key, value in payload.items():
+        if not is_safe_identifier(key):
+            raise PayloadValidationError(
+                f"Payload key {_shown(str(key))} is not safe for use as a column name: "
+                f"it must match {IDENTIFIER_RULE}."
+            )
+        column = key.lower()
+        if column in normalized:
+            raise PayloadValidationError(
+                f"Payload keys {_shown(original[column])} and {_shown(key)} are the same "
+                "column name: column names are lower-cased."
+            )
+        normalized[column] = value
+        original[column] = key
+    return normalized
 
 
 def validate(normalized: NormalizedPayload) -> NormalizedPayload:
-    """Return *normalized* unchanged if valid, else raise ``PayloadValidationError``."""
-    table = normalized.target_table
-    if not isinstance(table, str) or not table.strip():
-        raise PayloadValidationError("Field 'table' must be a non-empty string.")
-    try:
-        _validate_identifier(table)
-        if _IDENTIFIER.fullmatch(table) is None:
-            raise ValueError(
-                f"Table name {table!r} contains characters that are not safe for "
-                "use as an unquoted SQL identifier."
-            )
-    except ValueError as exc:
-        raise PayloadValidationError(str(exc)) from exc
+    """Return *normalized* with lower-case names, or raise ``PayloadValidationError``."""
+    table = _normalize_table(normalized.target_table)
 
     payload = normalized.payload
     if not isinstance(payload, dict) or not payload:
         raise PayloadValidationError("Field 'payload' must be a non-empty object.")
 
-    return normalized
+    return dataclasses.replace(
+        normalized, target_table=table, payload=_normalize_keys(payload)
+    )

@@ -9,6 +9,9 @@ Rules (from AGENT.md ## ExecutionAgent Node):
 - On exception: ROLLBACK, raise DDLExecutionError.
 - Only this module writes to schema_migration_log.
 - All DB access via parameterized queries — no f-strings with payload values.
+- The DDL is checked again here (one permitted statement, for the proposal's table and
+  column) and sent through execute_single, so nothing depends on the caller having
+  validated it.
 """
 
 from __future__ import annotations
@@ -19,6 +22,8 @@ import logging
 from psycopg import AsyncConnection
 
 from app.agent.rule_engine import DDLProposal
+from app.db.connection import execute_single
+from app.validation.allowlist import check_ddl_target
 
 logger = logging.getLogger(__name__)
 
@@ -59,12 +64,20 @@ async def run_ddl(
         DDLExecutionError: If DDL execution or log write fails.
     """
     ddl = proposal.ddl_statement
+    allowed = check_ddl_target(
+        ddl, proposal.target_table, proposal.column_name,
+        allow_shadow=proposal.requires_human_review,
+    )
+    if not allowed.passed:
+        logger.error("run_ddl: refused DDL %r: %s", ddl, allowed.failure_reason)
+        message = f"DDL refused: {allowed.failure_reason}"
+        raise DDLExecutionError(message=message, pg_error_message=message)
     logger.info("run_ddl: executing DDL: %s", ddl)
 
     try:
         async with conn.transaction():
             # Execute the validated DDL statement.
-            await conn.execute(ddl)
+            await execute_single(conn, ddl)
 
             # Determine status — TYPE_CONFLICT proposals require human review.
             status = "PENDING_REVIEW" if proposal.requires_human_review else "APPLIED"

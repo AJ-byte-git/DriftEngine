@@ -193,6 +193,42 @@ export interface IngestResponse {
   trace_memory: TraceMemory | null
 }
 
+// ── Jobs (app/routers/jobs_api.py) ───────────────────────────────────────────
+
+export type JobStatus = 'PENDING' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CRASHED'
+export type TerminalStatus = 'SUCCESS' | 'DLQ' | 'PENDING_REVIEW' | 'DB_UNAVAILABLE'
+
+/** One node execution. `healing` appears once per retry. */
+export interface JobNode {
+  node: string // the graph's own name, e.g. connectivity_guard
+  status: 'running' | 'done' | 'error'
+  started_at: string
+  completed_at: string | null
+}
+
+export interface JobRecord {
+  id: string
+  source_id: string
+  target_table: string
+  status: JobStatus
+  terminal_status: TerminalStatus | null
+  terminal_reason: string | null
+  enqueued_at: string
+  started_at: string | null // of the latest attempt
+  completed_at: string | null
+  worker_id: string | null
+  attempt: number | null // above 1 after DB_UNAVAILABLE; null once Redis forgot the job
+  current_node: string | null // only while RUNNING
+  nodes: JobNode[] // in execution order; empty once Redis forgot the job
+  result: IngestResponse | null
+}
+
+/** 202 body of POST /ingest. */
+export interface IngestAccepted {
+  job_id: string
+  status: JobStatus
+}
+
 // ── Review Queue ──────────────────────────────────────────────────────────────
 
 export interface PendingMigration {
@@ -257,7 +293,7 @@ export type NodeLayer =
   | 'storage'
   | 'observability'
 
-export type NodeVisualState = 'idle' | 'active' | 'visited' | 'error' | 'success'
+export type NodeVisualState = 'idle' | 'active' | 'visited' | 'error' | 'success' | 'warning'
 
 /**
  * Extra (invisible) handle ids on every canvas node. The default handles —
@@ -276,6 +312,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   visualState?: NodeVisualState
   selected?: boolean // cyan border, on top of whatever visualState shows
   tooltip?: string // native title text shown on hover
+  badge?: string // small counter on the top-right corner, e.g. '×2'
   // populated during realtime polling or simulation:
   activeEdgeColor?: string
 }

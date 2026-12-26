@@ -11,6 +11,8 @@ Rules (from AGENT.md ## Prompt Engineering Guidelines):
 - Truncate {value_sample} to 200 characters maximum (enforced by caller).
 - Truncate {rag_examples} to top-3 if token budget is tight (enforced by llm_agent.py).
 - Output format contract must be preserved when updating wording.
+- What a prompt asks for must pass app/validation/allowlist.py: one statement, one
+  ALTER TABLE subcommand, for the given table and column.
 """
 
 # ── PROMPT_NESTED_DDL ─────────────────────────────────────────────────────────
@@ -28,9 +30,8 @@ Current table columns: {schema_snapshot}
 Similar past resolutions:
 {rag_examples}
 
-Determine whether this nested structure is:
-- Shallow and stable (1 level deep, fixed keys) → propose flattening into scalar columns with explicit types
-- Deep or volatile → propose a single JSONB column
+Propose a single JSONB column named exactly {column_name}.
+Use exactly one ADD COLUMN. Do NOT add other columns, constraints or defaults.
 
 Return ONLY a valid PostgreSQL ALTER TABLE statement.
 No explanation. No markdown. No semicolon at the end.\
@@ -53,8 +54,8 @@ Current table columns: {schema_snapshot}
 Similar past conflict resolutions:
 {rag_examples}
 
-Propose the safest resolution: widen to TEXT, or add a shadow column with a new name.
-Do NOT propose DROP, DELETE, TRUNCATE, or type narrowing.
+Propose the safest resolution: widen {column_name} to TEXT, or add one shadow column named {column_name}_<suffix>.
+Use exactly one ALTER COLUMN TYPE or ADD COLUMN. Do NOT propose DROP, DELETE, TRUNCATE, or type narrowing.
 
 Return ONLY a valid PostgreSQL ALTER TABLE statement.
 No explanation. No markdown. No semicolon at the end.\
@@ -78,6 +79,7 @@ Similar past failures and their resolutions:
 
 Rewrite the INSERT to resolve the error.
 Use explicit column names and %s positional parameters.
+Use one row of VALUES: no subqueries, no WITH, no ON CONFLICT.
 Do NOT use json_populate_record. Do NOT use SELECT *. Do NOT modify the schema.
 
 Return ONLY a valid PostgreSQL INSERT statement.

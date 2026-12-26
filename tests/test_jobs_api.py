@@ -83,7 +83,8 @@ class TestAsyncIngest:
     @pytest.mark.parametrize(("body", "code"), [
         ("{", 400), ('{"table": "t"}', 422), ('{"table": "t; x", "payload": {"a": 1}}', 422)])
     async def test_gateway_rejections_apply(self, client, body, code):
-        _assert_detail_only(await client.post("/ingest", content=body), code)
+        _assert_detail_only(await client.post(
+            "/ingest", content=body, headers={"Content-Type": "application/json"}), code)
 
     async def test_backpressure_and_rate_limit_apply(self, table, client, workers, monkeypatch):
         await workers.stop()

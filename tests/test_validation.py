@@ -44,7 +44,7 @@ Coverage targets (from AGENT.md ## Testing Expectations):
 import pytest
 import pytest_asyncio
 
-from app.validation.allowlist import check_allowlist
+from app.validation.allowlist import check_allowlist, check_ddl_target, check_insert
 from app.validation.schema_diff import check_schema_diff
 from app.validation.syntax import ValidationResult, check_syntax
 
@@ -374,3 +374,106 @@ class TestThreeStageIntegration:
         assert result.passed is False
         assert result.failure_reason is not None
         assert result.failure_stage is not None
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# One statement, for the right table and column
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestSingleStatement:
+
+    INJECTED = "ALTER TABLE t ADD COLUMN note TEXT; DROP TABLE demo_victim; -- TEXT"
+
+    def test_two_statements_fail_both_stages(self):
+        for check, stage in ((check_syntax, "SYNTAX"), (check_allowlist, "ALLOWLIST")):
+            result = check(self.INJECTED)
+            assert (result.passed, result.failure_stage) == (False, stage)
+            assert "exactly one SQL statement" in result.failure_reason
+
+    def test_trailing_semicolon_and_comment_are_one_statement(self):
+        assert check_syntax("ALTER TABLE t ADD COLUMN a TEXT; -- done").passed is True
+
+
+class TestDdlTarget:
+
+    @pytest.mark.parametrize("sql", [
+        "ALTER TABLE t ADD COLUMN c TEXT",
+        "ALTER TABLE T ADD COLUMN C NUMERIC(18,4)",          # PostgreSQL folds these
+        "ALTER TABLE public.t ADD COLUMN c JSONB",
+        "ALTER TABLE t ADD COLUMN c TEXT DEFAULT 'x' NOT NULL",
+        "ALTER TABLE t ALTER COLUMN c TYPE TEXT",
+        "ALTER TABLE t ALTER COLUMN c TYPE TEXT USING c::text",
+    ])
+    def test_permitted(self, sql):
+        assert check_ddl_target(sql, "t", "c").passed is True
+
+    @pytest.mark.parametrize("sql", [
+        "ALTER TABLE other ADD COLUMN c TEXT",
+        "ALTER TABLE secret.t ADD COLUMN c TEXT",
+        "ALTER TABLE t ADD COLUMN d TEXT",
+        'ALTER TABLE t ADD COLUMN "C" TEXT',
+        "ALTER TABLE t ADD COLUMN c TEXT, ADD COLUMN d TEXT",
+        "ALTER TABLE t ADD COLUMN c TEXT, DROP COLUMN d",
+        "ALTER TABLE t ADD COLUMN c TEXT REFERENCES other",
+        "ALTER TABLE t ADD COLUMN c TEXT CHECK (c <> '')",
+        "ALTER TABLE t ADD COLUMN c TEXT DEFAULT pg_read_file('/etc/passwd')",
+        "ALTER TABLE t ADD COLUMN c TEXT DEFAULT '%s'",
+        "ALTER TABLE t ADD COLUMN c other.type",
+        "ALTER TABLE t ALTER COLUMN c TYPE TEXT USING NULL",
+        "ALTER TABLE t ALTER COLUMN c TYPE TEXT USING d::text",
+        "ALTER TABLE t ALTER COLUMN c TYPE TEXT USING c::varchar(1)",
+        "ALTER INDEX t ALTER COLUMN c TYPE TEXT",
+        "ALTER TABLE t DROP COLUMN c",
+        "INSERT INTO t (c) VALUES (%s)",
+    ])
+    def test_rejected(self, sql):
+        result = check_ddl_target(sql, "t", "c")
+        assert (result.passed, result.failure_stage) == (False, "ALLOWLIST")
+
+    def test_names_postgres_would_change_never_match(self):
+        assert not check_ddl_target("ALTER TABLE t ADD COLUMN userName TEXT", "t", "userName").passed
+        long = "c" * 64
+        assert not check_ddl_target(f"ALTER TABLE t ADD COLUMN {long} TEXT", "t", long).passed
+
+    def test_system_tables(self):
+        for name in ("ingestion_jobs", "pg_class"):
+            assert not check_ddl_target(f"ALTER TABLE {name} ADD COLUMN c TEXT", name, "c").passed
+
+    def test_shadow_column_only_when_allowed(self):
+        sql = "ALTER TABLE t ADD COLUMN amount_text TEXT"
+        assert not check_ddl_target(sql, "t", "amount").passed
+        assert check_ddl_target(sql, "t", "amount", allow_shadow=True).passed
+        for bad in ("ALTER TABLE t ADD COLUMN amounts TEXT",
+                    "ALTER TABLE t ALTER COLUMN amount_text TYPE TEXT"):
+            assert not check_ddl_target(bad, "t", "amount", allow_shadow=True).passed
+
+
+class TestInsertTarget:
+
+    @pytest.mark.parametrize("sql", [
+        "INSERT INTO t (a, b) VALUES (%s, %s) RETURNING id",
+        "INSERT INTO t (a, b) VALUES (CAST(%s AS NUMERIC), COALESCE(%s, now())) RETURNING *",
+        "INSERT INTO t (a) VALUES (NULLIF(trim(%s), ''))",
+        "INSERT INTO t (a, b) VALUES (DEFAULT, to_timestamp(%s))",
+    ])
+    def test_permitted(self, sql):
+        assert check_insert(sql, "t").passed is True
+
+    @pytest.mark.parametrize("sql", [
+        "INSERT INTO other (a) VALUES (%s)",
+        "INSERT INTO t VALUES (%s)",
+        "INSERT INTO t (a) VALUES (%s), (%s)",
+        "INSERT INTO t (a, b) VALUES (%s)",
+        "INSERT INTO t (a) SELECT rolpassword FROM pg_authid",
+        "INSERT INTO t (a) VALUES ((SELECT 1))",
+        "INSERT INTO t (a) VALUES (%s) RETURNING (SELECT 1)",
+        "INSERT INTO t (a) VALUES (pg_sleep(60))",
+        "INSERT INTO t (a) VALUES (%s) ON CONFLICT (id) DO UPDATE SET a = 1",
+        "WITH x AS (DELETE FROM other RETURNING id) INSERT INTO t (a) VALUES (1)",
+        "INSERT INTO t (a) VALUES (%(name)s)",
+        "INSERT INTO t (a) VALUES (%s); DROP TABLE other",
+        "ALTER TABLE t ADD COLUMN a TEXT",
+    ])
+    def test_rejected(self, sql):
+        result = check_insert(sql, "t")
+        assert (result.passed, result.failure_stage) == (False, "ALLOWLIST")

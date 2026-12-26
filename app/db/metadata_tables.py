@@ -18,6 +18,19 @@ from psycopg import AsyncConnection
 
 logger = logging.getLogger(__name__)
 
+# Every table created below or by scripts/bootstrap_dashboard_db.sql.  None of them may
+# be an ingest target (app/db/identifiers.py).  Add new system tables here too; a test
+# compares this set with the DDL.
+SYSTEM_TABLES = frozenset({
+    "dlq_ingestion_failures",
+    "schema_migration_log",
+    "column_presence_log",
+    "vector_drift_memory",
+    "vector_semantic_graph",
+    "analysis_sessions",
+    "ingestion_jobs",
+})
+
 # ── DDL strings ───────────────────────────────────────────────────────────────
 # Defined as module-level constants so they are easy to inspect and test.
 

@@ -263,14 +263,14 @@ not `TEXT`.
 
 **What it demonstrates:** A payload key contains a nested JSON object or array.
 The Inspector classifies this as `NEW_NESTED`. The full semantic pipeline runs
-(all 3 layers), and the LLM is called with RAG context to decide whether to
-flatten into scalar columns or store as a single JSONB column.
+(all 3 layers), and the LLM is called with RAG context to propose a single JSONB
+column with the payload key's name.
 
 **Why this matters:** Nested data is the hardest schema problem to handle
 automatically. The system uses past decisions (from pgvector memory) as
 few-shot examples when prompting the LLM, so it improves over time.
 
-**Payload — D4a (nested object → LLM decides JSONB or flatten):**
+**Payload — D4a (nested object → LLM proposes JSONB):**
 ```json
 {
   "table": "tenants",

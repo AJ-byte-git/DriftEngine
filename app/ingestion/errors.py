@@ -31,9 +31,15 @@ class InvalidSourceIdError(IngestionError):
 
 
 class PayloadValidationError(IngestionError):
-    """The normalized payload has a missing or invalid ``table`` / ``payload``."""
+    """The normalized payload has a missing or invalid ``table``, ``payload`` or payload key."""
 
     status_code = 422
+
+
+class UnsupportedContentTypeError(IngestionError):
+    """The request is not declared as ``application/json``."""
+
+    status_code = 415
 
 
 class AdapterNotImplementedError(IngestionError):

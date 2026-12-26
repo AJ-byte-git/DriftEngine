@@ -265,7 +265,7 @@ POST /ingest
 | `nested_json_adapter.py` | Interface stub | Unwraps metadata envelope; extracts `target_table` from nested field |
 | `key_value_adapter.py` | Interface stub | Converts `[{key, value, type}]` array to plain dict |
 
-`schema_normalizer.py` validates that every normalized payload contains `target_table: str` and `payload: dict`. Payloads missing either field are rejected before queue entry.
+`schema_normalizer.py` validates that every normalized payload contains `target_table: str` and `payload: dict`. Payloads missing either field are rejected before queue entry. The table name and the top-level payload keys must match `[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`); any other key, two keys that differ only in case, and system tables get 422. Nested keys are stored as sent. The request must be `Content-Type: application/json` (415 otherwise).
 
 ---
 
@@ -499,8 +499,8 @@ Before proposing a shadow column for `TYPE_CONFLICT`, DDL node checks if any `{c
 
 Three-stage gate — short-circuit on first failure:
 
-1. **Syntax** — pglast AST parse. Reject malformed SQL.
-2. **Allowlist** — AST-based. Permit only `ALTER TABLE ADD COLUMN`, `ALTER TABLE ALTER COLUMN TYPE`, `INSERT INTO`. Reject everything else unconditionally — including DROP, TRUNCATE, DELETE, UPDATE, CREATE, GRANT, REVOKE, COPY, SET, DO.
+1. **Syntax** — pglast AST parse. Reject malformed SQL and more than one statement.
+2. **Allowlist** — AST-based. Permit only `ALTER TABLE ADD COLUMN`, `ALTER TABLE ALTER COLUMN TYPE`, `INSERT INTO`. Reject everything else unconditionally — including DROP, TRUNCATE, DELETE, UPDATE, CREATE, GRANT, REVOKE, COPY, SET, DO. A statement must target the proposal's table and column with a single subcommand, and may not contain subqueries or function calls outside a short list.
 3. **Schema Diff** — Re-query `information_schema` live. Confirm proposed change is consistent with current schema state.
 
 Schema diff is skipped for INSERT rewrites from HealingAgent (syntax + allowlist only).
@@ -749,7 +749,7 @@ All read responses include `X-Data-Source: replica` and `X-Replica-Lag-Ms` heade
 |---|---|---|---|
 | New key, scalar — no name pattern match | No | No | Rule-based DDL |
 | New key, scalar — Layer 1 pattern match | Layer 1 only | No | Rule-based DDL with type override |
-| New key, nested object/array | All 3 layers | Yes (RAG-informed) | `ADD COLUMN JSONB` or flatten |
+| New key, nested object/array | All 3 layers | Yes (RAG-informed) | `ADD COLUMN JSONB` |
 | Existing column, safe widening | No | No | `ALTER COLUMN TYPE` |
 | Existing column, type conflict | All 3 layers | Yes (RAG-informed) | Propose resolution → `PENDING_REVIEW` |
 | INSERT execution failure | Layer 2 (DLQ RAG) | Yes (RAG-informed) | Rewrite SQL → retry up to 3× → DLQ |

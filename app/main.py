@@ -10,6 +10,7 @@ Responsibilities:
 - Expose the ingestion routes.  Both run the same gateway pipeline
   (docs/extended-features/plan.md, Phases 2 and 3) and only *enqueue*; the graph runs
   in the worker process (app/workers):
+    0. Content-Type must be application/json                           415
     1. source + normalize  (X-Source-ID, adapter, schema normalizer)  400 / 422 / 501
     2. rate limit per source_id                                        429
     3. request idempotency (only with X-Idempotency-Key)               replay / 409 / 422
@@ -39,7 +40,7 @@ from app.gateway.idempotency import REPLAY_HEADER, request_dedup
 from app.gateway.rate_limiter import check_rate_limit
 from app.graph.trace import IngestResponse
 from app.ingestion import schema_normalizer, source_router
-from app.ingestion.errors import IngestionError
+from app.ingestion.errors import IngestionError, UnsupportedContentTypeError
 from app.queue.jobs import (
     EnqueueError,
     IdempotencyLostError,
@@ -134,8 +135,10 @@ class IngestRequest(BaseModel):
     this model documents the default shape in OpenAPI.
 
     Fields:
-        table:     Target PostgreSQL table name (letters, digits, underscores).
-        payload:   Non-empty JSON object to ingest.
+        table:     Target PostgreSQL table name: ``[A-Za-z_][A-Za-z0-9_]{0,62}``,
+                   lower-cased; system tables are rejected.
+        payload:   Non-empty JSON object to ingest.  Top-level keys follow the same
+                   rule as ``table`` and are lower-cased; nested keys are not touched.
         source_id: Optional source identifier (1-64 chars of ``[A-Za-z0-9_.-]``);
                    the ``X-Source-ID`` header takes precedence.  Default ``"default"``.
     """
@@ -196,12 +199,16 @@ _GATEWAY_RESPONSES: dict[int | str, dict[str, Any]] = {
         "description": "A request with the same `X-Idempotency-Key` is being enqueued right now.",
         "headers": _RETRY_AFTER_HEADER,
     },
+    415: {
+        "model": ErrorResponse,
+        "description": "The `Content-Type` is missing or not `application/json`.",
+    },
     422: {
         "model": ErrorResponse,
         "description": (
-            "Missing or invalid `table` (must be a safe SQL identifier) or `payload` "
-            "(must be a non-empty object), or the `X-Idempotency-Key` was already "
-            "used with a different request."
+            "Missing or invalid `table`, `payload` (must be a non-empty object) or top-level "
+            "payload key; two keys that differ only in case; `table` is a system table; or "
+            "the `X-Idempotency-Key` was already used with a different request."
         ),
     },
     429: {
@@ -226,7 +233,10 @@ _GATEWAY_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 _GATEWAY_DESCRIPTION = (
     "**Body** (default `flat_json` shape): `{\"table\": \"orders\", \"payload\": {...}}`, "
-    "optionally with `source_id`.\n\n"
+    "optionally with `source_id`.  Send it as `Content-Type: application/json`.\n\n"
+    "**Names:** `table` and the top-level payload keys must match "
+    "`[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`).  "
+    "Keys inside nested objects are stored as sent.\n\n"
     "**Headers**\n"
     "- `X-Source-ID` — identifies the sending source (rate limiting, adapter choice). "
     "Falls back to `source_id` in the body, then `default`.\n"
@@ -266,6 +276,18 @@ IdempotencyKeyHeader = Annotated[
 ]
 
 
+def _require_json(request: Request) -> None:
+    """Raise ``UnsupportedContentTypeError`` unless the body is declared as JSON.
+
+    A web page on any origin can send a POST with no Content-Type or with one of the form
+    types and skip the CORS preflight.  ``application/json`` always needs the preflight,
+    which only the dashboard's origin passes.
+    """
+    declared = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if declared != "application/json":
+        raise UnsupportedContentTypeError("Content-Type must be application/json.")
+
+
 async def _gateway_and_enqueue(
     request: Request, x_source_id: str | None, x_idempotency_key: str | None
 ) -> tuple[str, bool] | JSONResponse:
@@ -275,8 +297,9 @@ async def _gateway_and_enqueue(
     Gateway rejections raise HTTPException.
     """
     # ── 1. Source + normalize ─────────────────────────────────────────────────
-    raw_body = await request.body()
     try:
+        _require_json(request)
+        raw_body = await request.body()
         source_id = source_router.resolve_source_id(raw_body, x_source_id)
         normalized = source_router.select_adapter(source_id).normalize(raw_body)
         normalized = schema_normalizer.validate(

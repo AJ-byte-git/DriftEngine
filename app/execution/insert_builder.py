@@ -12,6 +12,8 @@ Rules (from AGENT.md ## INSERT Construction Contract):
 - Bind None for schema columns absent from the payload.
 - Never string-interpolate payload values into SQL.
 - Never use SELECT *, json_populate_record, or row_to_json.
+- Table and column names are interpolated unquoted, so only canonical identifiers
+  (app/db/identifiers.py) are ever used.
 - Never split sql and bound_values — they are always passed and used together.
 
 Correct example:
@@ -27,6 +29,8 @@ import logging
 from dataclasses import dataclass
 
 from psycopg import AsyncConnection
+
+from app.db.identifiers import check_target_table, is_canonical_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +77,12 @@ async def build_insert(
 
     Returns:
         InsertStatement with sql and bound_values as a matched pair.
+
+    Raises:
+        ValueError: *table_name* or a payload key is not usable as an identifier, or
+        there is no column to insert.
     """
+    check_target_table(table_name)
     # Fresh schema query — never cached.
     # Also fetch is_nullable and column_default so we can skip NOT NULL columns
     # that have a DB default when the payload doesn't provide them.
@@ -99,6 +108,9 @@ async def build_insert(
             table_name,
         )
         columns = [k for k in payload.keys() if k not in _SYSTEM_COLUMNS]
+        for key in columns:
+            if not is_canonical_identifier(key):
+                raise ValueError(f"build_insert: {key!r:.100} is not a usable column name")
     else:
         columns = []
         for row in rows:
@@ -106,7 +118,11 @@ async def build_insert(
             is_nullable = row[2]   # "YES" | "NO"
             col_default = row[3]   # e.g. "false", "0", None
 
-            if col_name in payload:
+            if not is_canonical_identifier(col_name):
+                # A quoted column made outside DriftEngine ("userName").  No payload key
+                # can match it and it cannot be named unquoted: leave it to its default.
+                logger.debug("build_insert: skipping column %r (not canonical)", col_name)
+            elif col_name in payload:
                 # Payload explicitly provides this column — always include it.
                 columns.append(col_name)
             elif is_nullable == "NO" and col_default is not None:
