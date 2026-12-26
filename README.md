@@ -265,7 +265,7 @@ POST /ingest
 | `nested_json_adapter.py` | Interface stub | Unwraps metadata envelope; extracts `target_table` from nested field |
 | `key_value_adapter.py` | Interface stub | Converts `[{key, value, type}]` array to plain dict |
 
-`schema_normalizer.py` validates that every normalized payload contains `target_table: str` and `payload: dict`. Payloads missing either field are rejected before queue entry. The table name and the top-level payload keys must match `[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`); any other key, two keys that differ only in case, and system tables get 422. Nested keys are stored as sent. The request must be `Content-Type: application/json` (415 otherwise).
+`schema_normalizer.py` validates that every normalized payload contains `target_table: str` and `payload: dict`. Payloads missing either field are rejected before queue entry. The table name and the top-level payload keys must match `[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`); any other key, two keys that differ only in case, and system tables get 422. So do the keys `id` and `ingested_at`, which DriftEngine fills itself, and a table name or key that is a PostgreSQL reserved word (`order`, `user`, `left`, ...; the list is PostgreSQL's own two reserved categories). Nested keys are stored as sent. The request must be `Content-Type: application/json` (415 otherwise).
 
 ---
 
@@ -328,6 +328,7 @@ CRASHED  → 3 DB_UNAVAILABLE attempts, a 4th worker death on the same job, or a
 | `POST /ingest/sync` | — | Same queue, but waits and returns the full result (200); 504 + `job_id` on timeout |
 | `GET /jobs/{job_id}` | — | Poll job status, `current_node` and result |
 | `GET /jobs/{job_id}/result` | — | Full result once terminal |
+| `GET /jobs` | — | Jobs, newest first: `?status=&target_table=&limit=&offset=` → `{jobs, total, limit, offset}` |
 | `GET /queue/depth` | — | Queued + running jobs, per worker |
 
 ### Worker Pool
@@ -546,7 +547,7 @@ On failure: return `ValidationResult(passed=False, terminal_status="PENDING_REVI
 2. Inject retrieved examples into `PROMPT_SELF_HEAL` as additional context
 3. LLM rewrites INSERT
 4. Pass through ValidationAgent (syntax + allowlist only — schema diff skipped)
-5. Execute via QueryRunner
+5. Execute via QueryRunner, then read the row back: unless every non-null payload value is in the column of its own key, roll it back and count a failed attempt. A rewrite may cast a value, but not rename, omit, replace or narrow a column
 6. On success: write to `schema_migration_log`, update GraphState, hand to MemoryAgent
 7. On failure: increment `heal_attempts`, loop
 8. On exhaustion (`heal_attempts == max_retries`): route to DLQ, hand to MemoryAgent
@@ -729,7 +730,7 @@ All write-path graph nodes use `primary_pool`. All read endpoints use `replica_p
 
 In production, `replica_pool` DSN points at a PostgreSQL streaming replica (commented-out `db_replica` service in `docker-compose.yml` shows full config). Zero application code changes needed to activate.
 
-All read responses include `X-Data-Source: replica` and `X-Replica-Lag-Ms` headers.
+All read responses, errors included, carry `X-Data-Source: replica` and `X-Replica-Lag-Ms` (0 when the read pool is the primary, -1 if the lag could not be measured). A read database that does not answer gives 503. List endpoints take `limit` (1-200, default 50) and `offset`, and return `total`.
 
 | Endpoint | Pool | Description |
 |---|---|---|
@@ -737,6 +738,7 @@ All read responses include `X-Data-Source: replica` and `X-Replica-Lag-Ms` heade
 | `GET /schema/{table}/columns` | replica | Current column definitions |
 | `GET /dlq` | replica | All DLQ entries |
 | `GET /dlq/{id}` | replica | Single DLQ entry |
+| `GET /jobs` | replica | Jobs, newest first, filtered by `status` and `target_table` |
 | `GET /jobs/{job_id}` | Redis first, replica fallback | Job status and result |
 | `GET /metrics/drift-summary` | replica | Drift event summary |
 | `GET /metrics` | — | Prometheus scrape endpoint |

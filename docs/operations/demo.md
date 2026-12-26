@@ -756,7 +756,8 @@ Then immediately send:
 - LLM proposes resolution, schema updated
 - INSERT fails — `"free-trial"` into numeric
 - Healing begins: embeds error, retrieves RAG context
-- LLM rewrites INSERT targeting shadow column
+- LLM rewrites the INSERT. A rewrite is kept only if every value ends up in the column of
+  its own key, so moving `total_amount` into a shadow column counts as a failed attempt
 - If rewrite succeeds → **Terminal: SUCCESS**
 - If all retries fail → **Terminal: DLQ**
 - Either way, Execution Trace shows all heal attempts and last rewritten SQL
