@@ -132,6 +132,8 @@ export const PIPELINE_NODES: Node<CanvasNodeData>[] = graph.nodes.map((n) => {
   }
 })
 
+const NODE_LABELS = new Map(graph.nodes.map((n) => [n.id, n.label]))
+
 export const PIPELINE_EDGES: Edge<FlowEdgeData>[] = graph.edges.map((e) => {
   const color = EDGE_COLORS[e.colorToken]
   if (!color) throw new Error(`pipeline-graph.json: bad colour token "${e.colorToken}" on ${e.source}→${e.target}`)
@@ -152,6 +154,12 @@ export const PIPELINE_EDGES: Edge<FlowEdgeData>[] = graph.edges.map((e) => {
     ...(sourceHandle ? { sourceHandle } : {}),
     ...(targetHandle ? { targetHandle } : {}),
     type: 'flowEdge',
-    data: { color, colorToken: e.colorToken, ...(label ? { label } : {}) },
+    data: {
+      color,
+      colorToken: e.colorToken,
+      sourceLabel: NODE_LABELS.get(e.source) ?? e.source,
+      targetLabel: NODE_LABELS.get(e.target) ?? e.target,
+      ...(label ? { label } : {}),
+    },
   }
 })

@@ -58,6 +58,16 @@ class TestInferPgType:
     def test_str_infers_text(self):
         assert infer_pg_type("hello") == "TEXT"
 
+    @pytest.mark.parametrize(
+        "value", ["2026-09-22T14:00:00Z", "2026-09-22T14:00:00.5+05:30"]
+    )
+    def test_iso8601_str_infers_timestamptz(self, value):
+        assert infer_pg_type(value) == "TIMESTAMPTZ"
+
+    def test_iso8601_with_trailing_newline_infers_text(self):
+        """The whole string must match — ``$`` also matches before a final newline."""
+        assert infer_pg_type("2026-09-22T14:00:00Z\n") == "TEXT"
+
     def test_dict_infers_jsonb(self):
         assert infer_pg_type({"key": "val"}) == "JSONB"
 

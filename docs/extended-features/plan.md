@@ -1058,9 +1058,9 @@ Volumes:
 - [ ] *(GraphState fields, `TerminalStatus` and the `memory_node` `DB_UNAVAILABLE` branch moved to Phase 1 — Amendment A8)*
 
 ### Phase 5 — Caching Layer (Week 3)
-- [ ] `app/cache/schema_cache.py`
-- [ ] Wire cache-aside into `inspector_node.py` (write) and `semantic_node.py` (read)
-- [ ] Wire cache invalidation into `execution_node.py`
+- [x] `app/cache/schema_cache.py` (TTL `SCHEMA_CACHE_TTL_S`, default 30 s; fails open)
+- [x] Wire cache-aside into `inspector_node.py` (write, after commit) and `semantic_node.py` (read, in its `semantic_graph.py` FK lookup)
+- [x] Wire cache invalidation into `execution_node.py` (also after a partial DDL failure; the inspector invalidates when it bootstraps a table)
 
 ### Phase 6 — CQRS Read Layer (Week 3)
 - [ ] `app/routers/read_api.py` using `replica_pool`

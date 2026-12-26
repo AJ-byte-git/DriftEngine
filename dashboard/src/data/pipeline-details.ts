@@ -47,21 +47,21 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
   'rate-limiter': {
     summary: 'Fixed-window request limit per source',
     responsibility:
-      'Checks two fixed windows per source_id in Redis (defaults: 100 per minute and 20 per 10 seconds). Over the limit it returns 429 with Retry-After. If Redis is down, requests are let through.',
+      'Checks two fixed windows per source_id in Redis (defaults: 100 per minute and 20 per 10 seconds). Over the limit it returns 429 with Retry-After. If Redis is down, the check is skipped, but the job cannot be enqueued, so the request gets 503.',
     files: ['app/gateway/rate_limiter.py'],
     status: 'built',
   },
   idempotency: {
     summary: 'Request replay and DDL deduplication',
     responsibility:
-      'Replays the stored response when an X-Idempotency-Key is repeated, and reuses generated DDL for an identical drift event for one hour. Type conflicts are never cached. If Redis is down, both checks are skipped.',
+      'A repeated X-Idempotency-Key returns the same job instead of enqueuing another (422 if the body differs). Workers also reuse generated DDL for an identical drift event for one hour; type conflicts are never cached. If Redis is down, the key check is skipped, but the job cannot be enqueued, so the request gets 503.',
     files: ['app/gateway/idempotency.py'],
     status: 'built',
   },
   backpressure: {
     summary: 'Returns 503 when the queue is too deep',
     responsibility:
-      'Reads queued plus running jobs from the worker streams and returns 503 with Retry-After when there are more than 500 (default). If Redis is down, requests are let through.',
+      'Counts queued, running and retry-waiting jobs across the workers and returns 503 with Retry-After when there are more than 500 (default). If Redis is down, the check is skipped, but the job cannot be enqueued, so the request still gets 503.',
     files: ['app/gateway/backpressure.py'],
     status: 'built',
   },
@@ -89,7 +89,7 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
       'Creates the table if it is missing, classifies each payload key (NO_DRIFT, NEW_SCALAR, NEW_NESTED, TYPE_WIDENING or TYPE_CONFLICT) and updates the column presence log.',
     files: ['app/graph/nodes/inspector_node.py'],
     status: 'built',
-    note: 'The schema cache write to Redis is planned.',
+    note: 'Writes the columns it reads to Redis as schema_cache:{table}, kept for 30 seconds.',
   },
   semantic: {
     summary: 'Three-layer context for complex drift',
@@ -97,7 +97,7 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
       'Runs for NEW_NESTED or TYPE_CONFLICT drift. Gathers naming-convention types, similar past events from pgvector and cross-table hints. Without embeddings it continues with no retrieved examples.',
     files: ['app/graph/nodes/semantic_node.py'],
     status: 'built',
-    note: 'The schema cache read from Redis is planned.',
+    note: 'Reads the Redis schema cache for its cross-table hints; on a miss it asks the primary.',
   },
   ddl: {
     summary: 'Proposes DDL for each drifting column',
@@ -119,7 +119,7 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
       'Runs each DDL statement in a transaction, records it in schema_migration_log, then rebuilds the INSERT from the live schema and runs it. Errors go to healing.',
     files: ['app/graph/nodes/execution_node.py'],
     status: 'built',
-    note: 'The schema cache invalidation in Redis is planned.',
+    note: 'Invalidates the table’s schema cache after a DDL commit. The INSERT never reads the cache.',
   },
   healing: {
     summary: 'Rewrites a failed INSERT and retries',
@@ -151,12 +151,11 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
     note: 'No API route reads through it yet; the CQRS read API is planned.',
   },
   'redis-store': {
-    summary: 'Job streams, rate limits, keys, circuit state',
+    summary: 'Job streams, rate limits, keys, circuit state, schema cache',
     responsibility:
-      'Holds the job streams and job progress, rate-limit counters, idempotency keys and circuit-breaker state. It is deliberately kept off the critical write path.',
+      'Holds the job streams and job progress, rate-limit counters, idempotency keys, circuit-breaker state and the schema cache. It is deliberately kept off the critical write path.',
     files: ['app/cache/__init__.py'],
-    status: 'partial',
-    note: 'The schema cache is planned.',
+    status: 'built',
   },
   otel: {
     summary: 'Tracing, one span per graph node',

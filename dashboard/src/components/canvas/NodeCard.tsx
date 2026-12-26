@@ -4,7 +4,8 @@ import type { CanvasNodeData, NodeVisualState } from '../../types'
 import { resolveCanvasIcon } from './icons'
 
 interface StateStyle {
-  box: string
+  bg: string
+  border: string
   label: string
   sublabel: string
 }
@@ -12,31 +13,39 @@ interface StateStyle {
 // Colours come from the --c-* tokens (index.css). Hard borders, no shadow or glow.
 const STATE_STYLES: Record<NodeVisualState, StateStyle> = {
   idle: {
-    box: 'bg-[var(--c-bg-node-idle)] border border-[var(--c-border-node)]',
+    bg: 'bg-[var(--c-bg-node-idle)]',
+    border: 'border border-[var(--c-border-node)]',
     label: 'text-[var(--c-text-primary)]',
     sublabel: 'text-[var(--c-text-secondary)]',
   },
   active: {
-    box: 'bg-[var(--c-bg-node-active)] border border-[var(--c-border-node-active)]',
+    bg: 'bg-[var(--c-bg-node-active)]',
+    border: 'border-2 border-[var(--c-border-node-active)]',
     label: 'text-[var(--c-text-primary)]',
     sublabel: 'text-[var(--c-text-primary)]',
   },
   visited: {
-    box: 'bg-[var(--c-bg-node-visited)] border border-[color:color-mix(in_srgb,var(--c-border-node)_50%,transparent)]',
+    bg: 'bg-[var(--c-bg-node-visited)]',
+    border: 'border border-[color:color-mix(in_srgb,var(--c-border-node)_50%,transparent)]',
     label: 'text-[var(--c-text-disabled)]',
     sublabel: 'text-[var(--c-text-disabled)]',
   },
   error: {
-    box: 'bg-[var(--c-bg-node-error)] border border-[var(--c-border-node-error)]',
+    bg: 'bg-[var(--c-bg-node-error)]',
+    border: 'border-2 border-[var(--c-border-node-error)]',
     label: 'text-red-300',
     sublabel: 'text-red-300',
   },
-  selected: {
-    box: 'bg-[var(--c-bg-node-idle)] border-2 border-[var(--c-selection)]',
+  success: {
+    bg: 'bg-[color:color-mix(in_srgb,var(--c-success)_18%,var(--c-bg-node-idle))]',
+    border: 'border-2 border-[var(--c-success)]',
     label: 'text-[var(--c-text-primary)]',
-    sublabel: 'text-[var(--c-text-secondary)]',
+    sublabel: 'text-green-300',
   },
 }
+
+// Selection replaces only the border, so the state's background stays readable.
+const SELECTED_BORDER = 'border-2 border-[var(--c-selection)]'
 
 // Edges are the only visible connection: the handles are 1 px, fully transparent.
 const HANDLE_STYLE = {
@@ -68,7 +77,9 @@ export default function NodeCard({ data }: { data: CanvasNodeData }): JSX.Elemen
   return (
     <div
       title={data.tooltip}
-      className={`box-border flex h-[72px] w-[180px] items-center gap-3 rounded-[10px] px-3 ${style.box}`}
+      className={`box-border flex h-[72px] w-[180px] items-center gap-3 rounded-[10px] px-3 ${style.bg} ${
+        data.selected ? SELECTED_BORDER : style.border
+      }`}
     >
       <Handle type="target" position={Position.Left} isConnectable={false} style={HANDLE_STYLE} />
       <Handle type="source" position={Position.Right} isConnectable={false} style={HANDLE_STYLE} />
