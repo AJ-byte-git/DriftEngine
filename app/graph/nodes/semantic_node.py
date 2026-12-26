@@ -79,6 +79,7 @@ async def semantic_node(state: GraphState) -> GraphState:
                 drift_report=drift_report,
                 target_table=target_table,
                 db_conn=conn,
+                payload=payload,
             )
     except EmbeddingCircuitOpenError as exc:
         # Defensive: rag_retriever normally absorbs this and reports circuit_open.

@@ -89,6 +89,15 @@ _ISO8601_PATTERN = _re.compile(
 )
 
 
+# A seventh or later fraction digit that is not zero: PostgreSQL keeps microseconds.
+_SUB_MICROSECOND = _re.compile(r'\.\d{6}\d*[1-9]')
+
+
+def has_sub_microseconds(text: str) -> bool:
+    """True if the time in *text* is finer than a PostgreSQL time type can hold."""
+    return _SUB_MICROSECOND.search(text) is not None
+
+
 def infer_pg_type(value: object) -> str | None:
     """Map a Python value to its PostgreSQL type string.
 
@@ -208,6 +217,17 @@ def classify_drift(
         return None
 
     sample = repr(value)[:200]
+
+    # timestamptz would round a sub-microsecond timestamp, so it is text wherever that
+    # choice is still open.  An existing timestamptz column is left alone: the INSERT
+    # read-back dead-letters the row.
+    if (
+        inferred == "TIMESTAMPTZ"
+        and has_sub_microseconds(value)
+        and (existing_col is None
+             or _normalise_pg_type(existing_col.data_type) != "timestamptz")
+    ):
+        inferred = "TEXT"
 
     # ── New column ────────────────────────────────────────────────────────────
     if existing_col is None:

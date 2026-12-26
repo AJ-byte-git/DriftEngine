@@ -50,8 +50,9 @@ from app.db.connection import get_connection
 from app.gateway.idempotency import ddl_dedup
 from app.graph.state import GraphState
 from app.healing.loop import dlq_terminal_reason, write_dlq
-from app.inspector.drift import DriftType
+from app.inspector.drift import DriftReport, DriftType
 from app.inspector.catalog import get_columns
+from app.semantic.naming_conventions import apply_layer1_to_all
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +130,26 @@ async def _dead_letter(
     }
 
 
+def _fits(
+    cached: list[DDLProposal],
+    drift_report: DriftReport,
+    layer1_overrides: dict[str, str],
+) -> bool:
+    """True if every rule-made proposal in *cached* has the type this payload would get.
+
+    The cache key describes the drift, not the values, and name rules read the values:
+    the NUMERIC(18,4) cached for 1.5 must not be reused for 1.2345678.
+    """
+    wanted = {
+        item.column_name: layer1_overrides.get(item.column_name) or item.inferred_pg_type
+        for item in drift_report.drift_items
+    }
+    return all(
+        p.llm_generated or p.ddl_statement.endswith(f" {wanted[p.column_name]}")
+        for p in cached
+    )
+
+
 async def ddl_node(state: GraphState) -> GraphState:
     """Async LangGraph node — DDLAgent."""
     drift_report = state.get("drift_report")
@@ -139,12 +160,22 @@ async def ddl_node(state: GraphState) -> GraphState:
         logger.warning("ddl_node: drift_report is None — skipping")
         return state
 
+    # Layer 1 overrides.  Computed here, from the payload values, whether or not the
+    # semantic node ran: a name rule may only pick a type that keeps the value.
+    layer1_overrides = apply_layer1_to_all(
+        columns=[item.column_name for item in drift_report.drift_items],
+        drift_type_map={
+            item.column_name: item.drift_type for item in drift_report.drift_items
+        },
+        value_map=state["payload"],
+    )
+
     # ── DDL dedup (plan.md § Layer 2, Part A) ────────────────────────────────
     # A hit replaces proposal *generation* only: the cached proposals still go
     # through validation_node and execution_node like freshly generated ones.
     # Written by execution_node after the DDL commits; fail-open without Redis.
     cached = await ddl_dedup(state.get("source_id", "default"), target_table, drift_report)
-    if cached is not None:
+    if cached is not None and _fits(cached, drift_report, layer1_overrides):
         logger.info(
             "ddl_node: DDL dedup hit for table=%s — reusing %d cached proposals "
             "(generation skipped; validation and execution still run)",
@@ -152,14 +183,8 @@ async def ddl_node(state: GraphState) -> GraphState:
         )
         return {**state, "ddl_proposal": cached}
 
-    # Extract Layer 1 overrides if semantic context is available.
-    # For pure scalar paths the semantic node is skipped and semantic_context
-    # is None — apply Layer 1 directly here in that case.
-    layer1_overrides: dict[str, str] = {}
     rag_examples_raw: list[dict] = []
-
     if semantic_context is not None:
-        layer1_overrides = semantic_context.layer1_overrides or {}
         rag_examples_raw = [
             {
                 "content": ex.content,
@@ -169,24 +194,6 @@ async def ddl_node(state: GraphState) -> GraphState:
             }
             for ex in (semantic_context.rag_examples or [])
         ]
-    else:
-        # Semantic node was skipped — compute Layer 1 overrides directly
-        from app.semantic.naming_conventions import apply_layer1_to_all  # noqa: PLC0415
-        if drift_report:
-            drift_type_map = {
-                item.column_name: item.drift_type
-                for item in drift_report.drift_items
-            }
-            # Pass payload values so _id→BIGINT is only applied to integer values
-            value_map = {
-                item.column_name: state["payload"].get(item.column_name)
-                for item in drift_report.drift_items
-            }
-            layer1_overrides = apply_layer1_to_all(
-                columns=list(drift_type_map.keys()),
-                drift_type_map=drift_type_map,
-                value_map=value_map,
-            )
 
     # Fetch current schema columns for LLM prompts.
     schema_columns: list[str] = []
