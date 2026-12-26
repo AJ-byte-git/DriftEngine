@@ -83,8 +83,10 @@ async def execute_insert(
         # the transaction is untouched.
         async with conn.transaction():
             # As float8, a value going into a numeric column is cut to 15 digits.
+            # (".0" is dropped so that 299.0 is still stored as 299, as float8 was.)
             params = [
-                Decimal(repr(v)) if isinstance(v, float) else v for v in stmt.bound_values
+                Decimal(repr(v).removesuffix(".0")) if isinstance(v, float) else v
+                for v in stmt.bound_values
             ]
             cur = await execute_single(conn, stmt.sql, params)
             row = await cur.fetchone()

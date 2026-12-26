@@ -161,8 +161,11 @@ async def execute_single(
     ``conn.execute(sql)`` without parameters uses the simple query protocol, which runs
     ``a; b; c`` as three statements.  ``binary=True`` makes psycopg use the extended
     protocol, where the server refuses that with a syntax error (42601).
+
+    Never server-prepared: a plan prepared before a schema change keeps the old
+    parameter types on this pooled connection.
     """
-    return await conn.execute(sql, params, binary=True)
+    return await conn.execute(sql, params, binary=True, prepare=False)
 
 
 # Pool-level errors that must never be retried: PoolTimeout already waited the

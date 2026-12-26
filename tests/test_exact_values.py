@@ -280,6 +280,21 @@ async def test_a_payload_key_without_a_column_is_not_dropped(db_conn):
     assert await cur.fetchone() == (0,)
 
 
+async def test_the_read_back_survives_a_schema_change_on_the_same_connection(db_conn):
+    """psycopg prepares a statement after five runs; a new column used to break it."""
+    await db_conn.execute("CREATE TABLE rb_prepared (id BIGSERIAL PRIMARY KEY, v integer)")
+
+    async def put(value: str) -> None:
+        payload = {"v": value}
+        stmt = await build_insert("rb_prepared", payload, db_conn)
+        await execute_verified_insert(stmt, "rb_prepared", payload, db_conn)
+
+    for change in ("ADD COLUMN extra text", "ALTER COLUMN v TYPE text"):
+        for _ in range(8):
+            await put("1")
+        await db_conn.execute(f"ALTER TABLE rb_prepared {change}")
+        await put("007" if "TYPE" in change else "1")
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 3 — ALTER COLUMN ... TYPE may only keep every value
 # ═══════════════════════════════════════════════════════════════════════════════

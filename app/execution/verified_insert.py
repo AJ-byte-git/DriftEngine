@@ -79,7 +79,9 @@ async def _values_not_stored(
     )
     try:
         async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(query, (row_id,))
+            # Not prepared: after ADD COLUMN, a prepared SELECT * fails on this
+            # pooled connection ("cached plan must not change result type").
+            await cur.execute(query, (row_id,), prepare=False)
             rows = await cur.fetchall()
             padded = {c.name for c in cur.description if c.type_code == _BPCHAR_OID}
     except psycopg.DataError as exc:        # e.g. a timestamp Python cannot represent
