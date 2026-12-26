@@ -668,14 +668,13 @@ def _ddl_state(table: str, item: DriftItem) -> dict:
 
 @pytest.fixture
 def no_db_for_ddl_node(monkeypatch):
-    """ddl_node without a database: schema lookup fails softly, no shadow column."""
+    """ddl_node without a database: schema and review lookups fail softly."""
     @asynccontextmanager
     async def _no_db():
         raise RuntimeError("no database in this unit test")
         yield  # pragma: no cover
 
     monkeypatch.setattr(ddl_node_mod, "get_connection", _no_db)
-    monkeypatch.setattr(ddl_node_mod, "_shadow_column_exists", AsyncMock(return_value=False))
 
 
 class TestLLMWiring:

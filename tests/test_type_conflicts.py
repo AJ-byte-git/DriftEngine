@@ -1,0 +1,230 @@
+"""
+tests/test_type_conflicts.py
+────────────────────────────
+Session H3: the LLM's proposal for a TYPE_CONFLICT is recorded for review and never
+executed; the payload is dead-lettered; a second conflict on the column does not ask the
+LLM again.  What counts as a conflict: test_column_fit.py.
+
+Postgres: etl_test (localhost:5433).  Redis: DB 15 on localhost:6380.  LLM stubbed.
+"""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import AsyncMock
+
+import psycopg
+import pytest
+
+from app.agent import llm_agent
+from app.agent.rule_engine import DDLProposal
+from app.cache import get_redis
+from app.execution.ddl_runner import DDLExecutionError, run_ddl
+from app.graph.nodes import ddl_node as ddl_node_mod
+from app.graph.nodes import execution_node as execution_node_mod
+
+from tests.test_connectivity_guard import _PLAIN_DSN, live_primary  # noqa: F401 — fixture
+from tests.test_exact_values import _send, _types, no_heal  # noqa: F401 — fixture
+from tests.test_ingest_hardening import _query
+from tests.test_ingest_route import (  # noqa: F401 — fixtures
+    client,
+    fake_embeddings,
+    table,
+    workers,
+)
+
+
+async def _log(table: str) -> list[tuple]:
+    return await _query(
+        "SELECT column_name, status, ddl_statement, llm_generated, reviewed_by "
+        "FROM schema_migration_log WHERE table_name = %s ORDER BY id", table)
+
+
+async def _dlq(table: str) -> list[tuple]:
+    return await _query(
+        "SELECT failure_reason, retry_count, raw_payload, last_attempted_sql, resolved "
+        "FROM dlq_ingestion_failures WHERE target_table = %s ORDER BY id", table)
+
+
+@pytest.fixture
+def llm(monkeypatch) -> AsyncMock:
+    """Conflict DDL: a shadow column named after the conflicting one."""
+    async def propose(table_name, item, schema_columns, rag_examples):
+        return f"ALTER TABLE {table_name} ADD COLUMN {item.column_name}_text TEXT"
+    mock = AsyncMock(side_effect=propose)
+    monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", mock)
+    return mock
+
+
+@pytest.fixture
+async def orders(table):
+    await _query(f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, "
+                 "ingested_at TIMESTAMPTZ DEFAULT now(), amount numeric(18,4), "
+                 "amount_usd bigint, note text)")
+    return table
+
+
+ORDERS = {"amount": "numeric(18,4)", "amount_usd": "bigint", "note": "text"}
+
+
+class TestConflict:
+
+    @pytest.mark.parametrize("change", ["ADD COLUMN amount_text TEXT",
+                                        "ALTER COLUMN amount TYPE TEXT"])
+    async def test_the_proposal_waits_and_the_payload_is_dead_lettered(
+        self, orders, client, no_heal, monkeypatch, change,
+    ):
+        ddl = f"ALTER TABLE {orders} {change}"
+        monkeypatch.setattr(
+            ddl_node_mod, "generate_conflict_ddl", AsyncMock(return_value=ddl))
+        payload = {"amount": "pending", "note": "x"}
+        body = await _send(client, orders, payload)
+
+        assert body["terminal_status"] == "DLQ"
+        assert body["terminal_reason"] == (
+            "TYPE_CONFLICT: amount is numeric, got TEXT. The proposed change is waiting for "
+            "review; nothing was executed.")
+        assert body["trace_validation"]["passed"] is True
+        assert body["trace_execution"] is None
+        assert body["trace_healing"] is None
+        assert await _types(orders) == ORDERS
+        assert await _query(f"SELECT count(*) FROM {orders}") == [(0,)]
+        assert await _log(orders) == [("amount", "PENDING_REVIEW", ddl, True, None)]
+        assert await _dlq(orders) == [("TYPE_CONFLICT", 0, payload, None, False)]
+        no_heal.assert_not_awaited()
+
+    async def test_nothing_else_in_the_payload_is_executed_either(
+        self, orders, client, no_heal, llm, monkeypatch,
+    ):
+        nested = AsyncMock(side_effect=AssertionError("pointless LLM call"))
+        monkeypatch.setattr(ddl_node_mod, "generate_nested_ddl", nested)
+        body = await _send(client, orders, {
+            "brand_new": 1, "meta": {"a": 1}, "amount": "pending"})
+        assert body["terminal_status"] == "DLQ"
+        assert await _types(orders) == ORDERS
+        assert [r[0] for r in await _log(orders)] == ["amount"]
+
+    async def test_a_proposal_is_never_remembered_as_valid_ddl(
+        self, orders, client, no_heal, llm,
+    ):
+        await _send(client, orders, {"amount": "pending"})
+        kinds = await _query(
+            "SELECT record_type, content FROM vector_drift_memory "
+            "WHERE metadata->>'table' = %s", orders)
+        assert sorted(k for k, _ in kinds) == ["DLQ_RECORD", "DRIFT_EVENT"]
+        assert not any("ALTER TABLE" in content for _, content in kinds)
+        assert await get_redis().keys("idempotency:ddl:*") == []
+
+    async def test_the_second_conflict_does_not_ask_again(self, orders, client, no_heal, llm):
+        for value in ("pending", "waived", "free"):
+            body = await _send(client, orders, {"amount": value})
+            assert body["terminal_status"] == "DLQ"
+        assert body["terminal_reason"] == (
+            "TYPE_CONFLICT: amount is numeric, got TEXT. A proposed change is already waiting "
+            "for review; nothing was executed.")
+        assert body["trace_ddl"] is None and body["trace_validation"] is None
+        assert llm.await_count == 1
+        assert len(await _log(orders)) == 1
+        assert [(r[0], r[2]["amount"]) for r in await _dlq(orders)] == [
+            ("TYPE_CONFLICT", "pending"), ("TYPE_CONFLICT", "waived"), ("TYPE_CONFLICT", "free")]
+
+        # Good payloads go on as before.
+        body = await _send(client, orders, {"amount": 5})
+        assert body["terminal_status"] == "SUCCESS", body["terminal_reason"]
+
+    @pytest.mark.parametrize("first,second", [
+        ("amount_usd", "amount"), ("amount", "amount_usd")])
+    async def test_a_pending_proposal_counts_for_its_own_column_only(
+        self, orders, client, no_heal, llm, first, second,
+    ):
+        """amount_usd_text looks like a shadow column of amount too."""
+        for column in (first, second, first, second):
+            await _send(client, orders, {column: "x"})
+        assert llm.await_count == 2
+        assert [r[0] for r in await _log(orders)] == [first, second]
+
+    async def test_a_payload_with_one_known_and_one_new_conflict(
+        self, orders, client, no_heal, llm,
+    ):
+        await _send(client, orders, {"amount": "x"})
+        body = await _send(client, orders, {"amount": "x", "amount_usd": "y"})
+        assert body["terminal_reason"].startswith(
+            "TYPE_CONFLICT: amount is numeric, got TEXT, amount_usd is bigint, got TEXT.")
+        assert [c.kwargs["item"].column_name for c in llm.await_args_list] == [
+            "amount", "amount_usd"]
+        assert [r[0] for r in await _log(orders)] == ["amount", "amount_usd"]
+        assert len(await _dlq(orders)) == 2
+
+    @pytest.mark.parametrize("status", ["APPLIED", "ROLLED_BACK"])
+    async def test_a_reviewed_proposal_no_longer_blocks(
+        self, orders, client, no_heal, llm, status,
+    ):
+        await _send(client, orders, {"amount": "x"})
+        await _query("UPDATE schema_migration_log SET status = %s WHERE table_name = %s",
+                     status, orders)
+        await _send(client, orders, {"amount": "x"})
+        assert llm.await_count == 2
+        assert [r[1] for r in await _log(orders)] == [status, "PENDING_REVIEW"]
+
+    async def test_another_table_is_not_affected(self, orders, client, no_heal, llm):
+        await _query("INSERT INTO schema_migration_log (table_name, column_name, "
+                     "ddl_statement, drift_type, status) VALUES (%s, 'amount', 'x', 'x', "
+                     "'PENDING_REVIEW')", f"{orders}_other")
+        try:
+            await _send(client, orders, {"amount": "x"})
+        finally:
+            await _query("DELETE FROM schema_migration_log WHERE table_name = %s",
+                         f"{orders}_other")
+        assert llm.await_count == 1
+
+
+class TestUnchangedPaths:
+
+    @pytest.mark.parametrize("ddl,stage", [
+        ("DROP TABLE {t}", "ALLOWLIST"), ("not sql", "SYNTAX"),
+        ("ALTER TABLE {t} ADD COLUMN amount_usd TEXT", "SCHEMA_DIFF")])
+    async def test_a_refused_proposal_is_not_recorded(
+        self, orders, client, no_heal, monkeypatch, ddl, stage,
+    ):
+        monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
+            return_value=ddl.format(t=orders)))
+        body = await _send(client, orders, {"amount": "pending"})
+        assert body["terminal_status"] == "PENDING_REVIEW"
+        assert body["terminal_reason"].startswith(f"Validation failed ({stage})")
+        assert await _types(orders) == ORDERS
+        assert (await _log(orders), await _dlq(orders)) == ([], [])
+
+    async def test_llm_unavailable(self, orders, client, no_heal, monkeypatch):
+        monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
+            side_effect=llm_agent.LLMUnavailableError("down")))
+        body = await _send(client, orders, {"amount": "pending"})
+        assert body["terminal_status"] == "DLQ"
+        assert body["terminal_reason"].startswith("LLM unavailable for amount")
+        assert await _log(orders) == []
+        assert [r[0] for r in await _dlq(orders)] == ["LLM_UNAVAILABLE"]
+
+
+async def test_the_payload_is_kept_if_the_proposal_cannot_be_recorded(
+    orders, client, no_heal, llm, monkeypatch, caplog,
+):
+    monkeypatch.setattr(execution_node_mod, "record_for_review", AsyncMock(
+        side_effect=psycopg.OperationalError("secret-value")))
+    body = await _send(client, orders, {"amount": "secret-value"})
+    assert body["terminal_status"] == "DLQ"
+    assert "could not be recorded for review; nothing was executed" in body["terminal_reason"]
+    assert [r[0] for r in await _dlq(orders)] == ["TYPE_CONFLICT"]
+    assert await _types(orders) == ORDERS
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert errors and "secret-value" not in json.dumps(errors)
+
+
+async def test_run_ddl_refuses_a_proposal_that_needs_a_review(orders):
+    proposal = DDLProposal(
+        ddl_statement=f"ALTER TABLE {orders} ADD COLUMN amount_text TEXT",
+        drift_type_label="LLM_GENERATED", llm_generated=True, requires_human_review=True,
+        column_name="amount", target_table=orders)
+    async with await psycopg.AsyncConnection.connect(_PLAIN_DSN) as conn:
+        with pytest.raises(DDLExecutionError, match="human review"):
+            await run_ddl(proposal, {}, None, conn)
+    assert await _types(orders) == ORDERS
+    assert await _log(orders) == []

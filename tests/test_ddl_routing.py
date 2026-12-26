@@ -169,14 +169,18 @@ class TestDDLDeadLetterIsTerminal:
         dlq = await _dlq_rows(table)
         assert [row[0] for row in dlq] == ["LLM_UNAVAILABLE"]
 
-    async def test_shadow_column_conflict_goes_straight_to_dlq(
+    async def test_a_conflict_already_waiting_for_review_goes_straight_to_dlq(
         self, table, fake_embeddings, monkeypatch,
     ):
         async with await psycopg.AsyncConnection.connect(_PLAIN_DSN, autocommit=True) as conn:
             await conn.execute(
                 f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, "
-                f"ingested_at TIMESTAMPTZ DEFAULT now(), amount BIGINT, amount_shadow TEXT)"
+                f"ingested_at TIMESTAMPTZ DEFAULT now(), amount BIGINT)"
             )
+            await conn.execute(
+                "INSERT INTO schema_migration_log (table_name, column_name, ddl_statement, "
+                "drift_type, status) VALUES (%s, 'amount', 'x', 'LLM_GENERATED', "
+                "'PENDING_REVIEW')", (table,))
         groq = AsyncMock(side_effect=AssertionError("no LLM call"))
         monkeypatch.setattr(llm_agent, "_call_groq", groq)
         monkeypatch.setattr(llm_agent, "_call_gemini", groq)
@@ -187,9 +191,9 @@ class TestDDLDeadLetterIsTerminal:
         assert visited == ["connectivity_guard", "inspector", "semantic", "ddl", "memory"]
         assert calls == ["memory"]
         assert final["terminal_status"] == "DLQ"
-        assert final["terminal_reason"].startswith("SHADOW_COLUMN_EXISTS")
+        assert final["terminal_reason"].startswith("TYPE_CONFLICT: amount is bigint, got TEXT")
         assert await _user_rows(table) == 0
-        assert [row[0] for row in await _dlq_rows(table)] == ["SHADOW_COLUMN_EXISTS"]
+        assert [row[0] for row in await _dlq_rows(table)] == ["TYPE_CONFLICT"]
         groq.assert_not_awaited()
 
     async def test_nested_happy_path_unchanged(self, table, fake_embeddings, monkeypatch):

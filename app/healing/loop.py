@@ -110,16 +110,15 @@ async def write_dlq(
 ) -> bool:
     """Write a failed record to dlq_ingestion_failures.
 
-    Called from this module and from ddl_node's DDL-level dead letter
-    (master decision 25) — the DLQ SQL itself lives only here.
+    Called from this module and, through dead_letter(), from ddl_node and
+    execution_node — the DLQ SQL itself lives only here.
 
     Args:
         target_table:      Intended destination table.
         payload:           Original payload (never modified).
         failure_reason:    TYPE_CONFLICT | VALIDATION_REJECTED |
                            MAX_RETRIES_EXCEEDED | CONSTRAINT_VIOLATION |
-                           SHADOW_COLUMN_EXISTS | LLM_CIRCUIT_OPEN |
-                           LLM_UNAVAILABLE (these three from ddl_node) |
+                           LLM_CIRCUIT_OPEN | LLM_UNAVAILABLE |
                            VALUE_NOT_KEPT
         pg_error_message:  PostgreSQL error string.
         pg_traceback:      Full traceback.
@@ -175,6 +174,41 @@ async def write_dlq(
             type(exc).__name__, getattr(exc, "sqlstate", None),
         )
         return False
+
+
+async def dead_letter(
+    target_table: str, payload: dict, failure_reason: str, terminal_reason: str
+) -> dict:
+    """Dead-letter a payload whose INSERT was never tried; return the terminal state fields.
+
+    One dlq_ingestion_failures row on a fresh pool connection (clean transaction).  If it
+    cannot be written — write_dlq returns False, or no connection is available — a CRITICAL
+    is logged and terminal_reason is prefixed ``DLQ_WRITE_FAILED:``; terminal_status stays
+    DLQ.  Never raises.
+    """
+    written = False
+    try:
+        async with get_connection() as conn:
+            written = await write_dlq(
+                target_table=target_table,
+                payload=payload,
+                failure_reason=failure_reason,
+                pg_error_message=terminal_reason,
+                pg_traceback=None,
+                retry_count=0,
+                last_attempted_sql=None,
+                rag_context_used=[],
+                conn=conn,
+            )
+    except Exception as exc:  # noqa: BLE001 — the DLQ outcome must still be returned
+        logger.critical(
+            "dead_letter: could not record DLQ row for %s — no connection (%s)",
+            target_table, type(exc).__name__,
+        )
+    return {
+        "terminal_status": "DLQ",
+        "terminal_reason": dlq_terminal_reason(terminal_reason, written),
+    }
 
 
 # ── DLQ bypass check ──────────────────────────────────────────────────────────

@@ -242,8 +242,8 @@ def check_ddl_target(
 ) -> ValidationResult:
     """``check_allowlist``, and *sql* is DDL for exactly *table*.*column*.
 
-    *allow_shadow* (TYPE_CONFLICT only) also permits adding ``{column}_{suffix}``, the
-    naming that ddl_node's shadow-column guard relies on.
+    *allow_shadow* (TYPE_CONFLICT only) also permits adding ``{column}_{suffix}``, as
+    PROMPT_TYPE_CONFLICT allows.
     """
     def check() -> None:
         operation, found_table, found_column = _inspect(sql)

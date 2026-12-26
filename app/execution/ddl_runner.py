@@ -7,11 +7,13 @@ Rules (from AGENT.md ## ExecutionAgent Node):
 - Wrap DDL in BEGIN; ... COMMIT; — explicit transaction, never autocommit=True.
 - On success: write to schema_migration_log including semantic_note and rag_context_used.
 - On exception: ROLLBACK, raise DDLExecutionError.
+- A proposal with requires_human_review (TYPE_CONFLICT) is never executed: run_ddl refuses
+  it, record_for_review only logs it as PENDING_REVIEW.
 - Only this module writes to schema_migration_log.
 - All DB access via parameterized queries — no f-strings with payload values.
 - The DDL is checked again here (one permitted statement, for the proposal's table and
-  column, and no type change that could alter a value) and sent through execute_single, so nothing depends on the caller having
-  validated it.
+  column, and no type change that could alter a value) and sent through execute_single,
+  so nothing depends on the caller having validated it.
 """
 
 from __future__ import annotations
@@ -42,6 +44,65 @@ class DDLExecutionError(Exception):
         self.pg_traceback = pg_traceback
 
 
+# ── schema_migration_log ──────────────────────────────────────────────────────
+
+async def _write_log(
+    proposal: DDLProposal,
+    payload: dict,
+    semantic_note: str | None,
+    status: str,
+    conn: AsyncConnection,
+) -> None:
+    await conn.execute(
+        """
+        INSERT INTO schema_migration_log
+            (table_name, ddl_statement, drift_type, triggered_by_payload,
+             llm_generated, semantic_note, rag_context_used, status, column_name)
+        VALUES
+            (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            proposal.target_table,
+            proposal.ddl_statement,
+            proposal.drift_type_label,
+            json.dumps(payload),
+            proposal.llm_generated,
+            semantic_note,
+            json.dumps(proposal.rag_context_used) if proposal.rag_context_used else None,
+            status,
+            proposal.column_name,
+        ),
+    )
+
+
+async def pending_review_columns(table_name: str, conn: AsyncConnection) -> set[str]:
+    """The columns of *table_name* that have a proposal waiting for review."""
+    cur = await conn.execute(
+        """
+        SELECT DISTINCT column_name FROM schema_migration_log
+        WHERE table_name = %s AND status = 'PENDING_REVIEW' AND column_name IS NOT NULL
+        """,
+        (table_name,),
+    )
+    return {row[0] for row in await cur.fetchall()}
+
+
+async def record_for_review(
+    proposals: list[DDLProposal],
+    payload: dict,
+    semantic_note: str | None,
+    conn: AsyncConnection,
+) -> None:
+    """Log validated *proposals* as PENDING_REVIEW, all or none.  Executes no DDL."""
+    async with conn.transaction():
+        for proposal in proposals:
+            await _write_log(proposal, payload, semantic_note, "PENDING_REVIEW", conn)
+            logger.info(
+                "record_for_review: %s.%s — not executed: %s",
+                proposal.target_table, proposal.column_name, proposal.ddl_statement,
+            )
+
+
 # ── DDL execution ─────────────────────────────────────────────────────────────
 
 async def run_ddl(
@@ -62,13 +123,15 @@ async def run_ddl(
         conn:          Open psycopg3 AsyncConnection from the pool.
 
     Raises:
-        DDLExecutionError: If DDL execution or log write fails.
+        DDLExecutionError: If the proposal still needs a review, or DDL execution or the
+                           log write fails.
     """
     ddl = proposal.ddl_statement
-    allowed = check_ddl_target(
-        ddl, proposal.target_table, proposal.column_name,
-        allow_shadow=proposal.requires_human_review,
-    )
+    if proposal.requires_human_review:
+        logger.error("run_ddl: refused DDL %r: it needs a human review", ddl)
+        message = "DDL refused: the proposal needs a human review"
+        raise DDLExecutionError(message=message, pg_error_message=message)
+    allowed = check_ddl_target(ddl, proposal.target_table, proposal.column_name)
     if not allowed.passed:
         logger.error("run_ddl: refused DDL %r: %s", ddl, allowed.failure_reason)
         message = f"DDL refused: {allowed.failure_reason}"
@@ -86,34 +149,11 @@ async def run_ddl(
             # Execute the validated DDL statement.
             await execute_single(conn, ddl)
 
-            # Determine status — TYPE_CONFLICT proposals require human review.
-            status = "PENDING_REVIEW" if proposal.requires_human_review else "APPLIED"
-
-            # Write audit row to schema_migration_log.
-            await conn.execute(
-                """
-                INSERT INTO schema_migration_log
-                    (table_name, ddl_statement, drift_type, triggered_by_payload,
-                     llm_generated, semantic_note, rag_context_used, status)
-                VALUES
-                    (%s, %s, %s, %s, %s, %s, %s, %s)
-                """,
-                (
-                    proposal.target_table,
-                    ddl,
-                    proposal.drift_type_label,
-                    json.dumps(payload),
-                    proposal.llm_generated,
-                    semantic_note,
-                    json.dumps(proposal.rag_context_used) if proposal.rag_context_used else None,
-                    status,
-                ),
-            )
+            await _write_log(proposal, payload, semantic_note, "APPLIED", conn)
 
         logger.info(
-            "run_ddl: success — %s.%s drift_type=%s status=%s",
-            proposal.target_table, proposal.column_name,
-            proposal.drift_type_label, status,
+            "run_ddl: success — %s.%s drift_type=%s",
+            proposal.target_table, proposal.column_name, proposal.drift_type_label,
         )
 
     except DDLExecutionError:

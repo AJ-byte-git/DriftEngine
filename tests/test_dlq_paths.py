@@ -83,13 +83,6 @@ async def _user_rows(table: str) -> int:
     return (await _fetch(f"SELECT count(*) FROM {table}"))[0][0]
 
 
-async def _has_column(table: str, col: str) -> bool:
-    return bool(await _fetch(
-        "SELECT 1 FROM information_schema.columns WHERE table_name=%s AND column_name=%s",
-        (table, col),
-    ))
-
-
 async def _make_conflict_table(table: str) -> None:
     await _exec(
         f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, "
@@ -97,13 +90,16 @@ async def _make_conflict_table(table: str) -> None:
     )
 
 
-def _patch_type_conflict_llm(monkeypatch, table: str) -> AsyncMock:
-    """Shadow-column DDL from the DDL agent; a self-heal INSERT that still cannot
-    bind the string to the BIGINT column.  Returns the self-heal mock."""
-    monkeypatch.setattr(
-        llm_agent, "_call_groq",
-        AsyncMock(return_value=f"```sql\nALTER TABLE {table} ADD COLUMN amount_shadow TEXT\n```"),
+async def _make_checked_table(table: str) -> None:
+    """No drift for a string in ``amount``, but the INSERT violates the CHECK."""
+    await _exec(
+        f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, "
+        f"ingested_at TIMESTAMPTZ DEFAULT now(), amount TEXT CHECK (length(amount) < 3))"
     )
+
+
+def _patch_heal_llm(monkeypatch, table: str) -> AsyncMock:
+    """A self-heal INSERT that fails like the first one."""
     heal = AsyncMock(return_value=f"INSERT INTO {table} (amount) VALUES (%s) RETURNING id")
     monkeypatch.setattr(llm_agent, "generate_self_heal_sql", heal)
     return heal
@@ -115,11 +111,9 @@ def _patch_type_conflict_llm(monkeypatch, table: str) -> AsyncMock:
 
 class TestLostDlqRowReproduction:
 
-    async def test_type_conflict_exhaustion_leaves_exactly_one_dlq_row(
-        self, table, monkeypatch,
-    ):
-        await _make_conflict_table(table)
-        heal = _patch_type_conflict_llm(monkeypatch, table)
+    async def test_exhaustion_leaves_exactly_one_dlq_row(self, table, monkeypatch):
+        await _make_checked_table(table)
+        heal = _patch_heal_llm(monkeypatch, table)
 
         final = await supervisor.compiled.ainvoke(_state(table, {"amount": "not-a-number"}))
 
@@ -132,8 +126,6 @@ class TestLostDlqRowReproduction:
             ("MAX_RETRIES_EXCEEDED", settings.self_heal_max_retries)
         ]
         assert await _user_rows(table) == 0
-        # The shadow-column DDL committed earlier in the run is still there.
-        assert await _has_column(table, "amount_shadow")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -149,8 +141,8 @@ class TestLostDlqRowReproduction:
 #                    (bypass_to_dlq)
 # pending_syntax / pending_allowlist     healing_node's conn; _maybe_dlq → _pending_dlq,
 #                    (_maybe_dlq)        written after run_healing_loop, only reads before
-# ddl_shadow_column / ddl_llm_unavailable / ddl_circuit_open
-#                    (ddl_node._dead_letter)  its own fresh pool connection
+# type_conflict      (execution_node), type_conflict_repeat / ddl_llm_unavailable /
+# ddl_circuit_open   (ddl_node)          dead_letter: its own fresh pool connection
 
 SECRET = "secret-value-123"
 MAX = settings.self_heal_max_retries
@@ -171,8 +163,8 @@ async def _healing_node_state(table: str, **overrides) -> dict:
 
 
 async def _sc_healing_exhausted(table, monkeypatch):
-    await _make_conflict_table(table)
-    _patch_type_conflict_llm(monkeypatch, table)
+    await _make_checked_table(table)
+    _patch_heal_llm(monkeypatch, table)
     return await supervisor.compiled.ainvoke(_state(table, {"amount": SECRET}))
 
 
@@ -223,11 +215,22 @@ async def _sc_pending_allowlist(table, monkeypatch):
     return await healing_node(await _healing_node_state(table, heal_attempts=MAX - 1))
 
 
-async def _sc_ddl_shadow_column(table, monkeypatch):
+async def _sc_type_conflict(table, monkeypatch):
+    await _make_conflict_table(table)
+    monkeypatch.setattr(llm_agent, "_call_groq", AsyncMock(
+        return_value=f"```sql\nALTER TABLE {table} ADD COLUMN amount_shadow TEXT\n```"))
+    return await supervisor.compiled.ainvoke(_state(table, {"amount": SECRET}))
+
+
+async def _sc_type_conflict_repeat(table, monkeypatch):
+    await _make_conflict_table(table)
     await _exec(
-        f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, "
-        f"ingested_at TIMESTAMPTZ DEFAULT now(), amount BIGINT, amount_shadow TEXT)"
-    )
+        "INSERT INTO schema_migration_log (table_name, column_name, ddl_statement, "
+        f"drift_type, status) VALUES ('{table}', 'amount', 'x', 'LLM_GENERATED', "
+        "'PENDING_REVIEW')")
+    no_llm = AsyncMock(side_effect=AssertionError("no LLM call"))
+    monkeypatch.setattr(llm_agent, "_call_groq", no_llm)
+    monkeypatch.setattr(llm_agent, "_call_gemini", no_llm)
     return await supervisor.compiled.ainvoke(_state(table, {"amount": SECRET}))
 
 
@@ -255,7 +258,8 @@ PATHS = {
     "bypass_allowlist":    (_sc_bypass_allowlist,    "VALIDATION_REJECTED",  0,   "DLQ bypass: VALIDATION_REJECTED"),
     "pending_syntax":      (_sc_pending_syntax,      "MAX_RETRIES_EXCEEDED", MAX, "Max retries"),
     "pending_allowlist":   (_sc_pending_allowlist,   "MAX_RETRIES_EXCEEDED", MAX, "Max retries"),
-    "ddl_shadow_column":   (_sc_ddl_shadow_column,   "SHADOW_COLUMN_EXISTS", 0,   "SHADOW_COLUMN_EXISTS"),
+    "type_conflict":       (_sc_type_conflict,       "TYPE_CONFLICT",        0,   "TYPE_CONFLICT: amount is bigint"),
+    "type_conflict_repeat": (_sc_type_conflict_repeat, "TYPE_CONFLICT",      0,   "TYPE_CONFLICT: amount is bigint"),
     "ddl_llm_unavailable": (_sc_ddl_llm_unavailable, "LLM_UNAVAILABLE",      0,   "LLM unavailable for"),
     "ddl_circuit_open":    (_sc_ddl_circuit_open,    "LLM_CIRCUIT_OPEN",     0,   "LLM_CIRCUIT_OPEN"),
 }

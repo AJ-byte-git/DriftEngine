@@ -8,6 +8,9 @@ Reads from state : ddl_proposal, validation_result, payload, target_table,
 Writes to state  : insert_statement, execution_error
 
 Orchestration:
+  0. If a proposal requires a human review (TYPE_CONFLICT): execute nothing.  Record it as
+     PENDING_REVIEW (ddl_runner.record_for_review), dead-letter the payload as
+     TYPE_CONFLICT and end with terminal_status DLQ.
   1. If ddl_proposal is non-empty and contains DDL (not INSERT):
        a. Build semantic_note from SemanticContext graph hints.
        b. Run all DDL proposals via ddl_runner.run_all_ddl().
@@ -31,16 +34,43 @@ Rules:
 import json
 import logging
 
+from app.agent.rule_engine import DDLProposal
 from app.cache.schema_cache import invalidate_schema
 from app.db.connection import get_connection
-from app.execution.ddl_runner import DDLExecutionError, run_all_ddl
+from app.execution.ddl_runner import DDLExecutionError, record_for_review, run_all_ddl
 from app.execution.insert_builder import build_insert
 from app.execution.query_runner import InsertExecutionError
 from app.execution.verified_insert import execute_verified_insert
 from app.gateway.idempotency import ddl_dedup_store
 from app.graph.state import GraphState
+from app.healing.loop import dead_letter
 
 logger = logging.getLogger(__name__)
+
+
+async def _hold_for_review(
+    state: GraphState, proposals: list[DDLProposal], semantic_note: str | None
+) -> GraphState:
+    """Record *proposals* as PENDING_REVIEW and dead-letter the payload.  Never raises."""
+    outcome = "The proposed change is waiting for review"
+    try:
+        async with get_connection() as conn:
+            await record_for_review(proposals, state["payload"], semantic_note, conn)
+    except Exception as exc:  # noqa: BLE001 — the payload must still be dead-lettered
+        logger.error(
+            "execution_node: could not record a proposal for table=%s (%s)",
+            state["target_table"], type(exc).__name__,      # the message can hold values
+        )
+        outcome = "The proposed change could not be recorded for review"
+    return {
+        **state,
+        "insert_statement": None,
+        "execution_error": None,
+        **await dead_letter(
+            state["target_table"], state["payload"], "TYPE_CONFLICT",
+            state["drift_report"].conflict_reason(outcome),
+        ),
+    }
 
 
 async def execution_node(state: GraphState) -> GraphState:
@@ -67,6 +97,11 @@ async def execution_node(state: GraphState) -> GraphState:
             parts.append("Graph hints: " + "; ".join(hint_strs))
         if parts:
             semantic_note = " | ".join(parts)
+
+    # ── Step 0: a TYPE_CONFLICT proposal waits for a person ───────────────────
+    held = [p for p in proposals if p.requires_human_review]
+    if held:
+        return await _hold_for_review(state, held, semantic_note)
 
     async with get_connection() as conn:
         # ── Step 1: Execute DDL proposals ─────────────────────────────────────

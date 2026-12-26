@@ -27,7 +27,8 @@ class IngestResponse(BaseModel):
 
     # ── Execution trace ───────────────────────────────────────────────────────
     # Serialised snapshots of intermediate GraphState fields.
-    # None means that node did not run for this ingestion.
+    # None means that node did not run for this ingestion, or did nothing (execution of a
+    # TYPE_CONFLICT: the proposal in trace_ddl was recorded for review, not run).
     trace_inspector: dict | None = None      # drift_report summary
     trace_semantic: dict | None = None       # semantic_context summary
     trace_ddl: list[dict] | None = None      # ddl_proposal list

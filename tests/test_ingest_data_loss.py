@@ -227,15 +227,17 @@ class TestHealedInsertKeepsEveryValue:
     async def test_type_conflict_value_is_not_dropped_for_a_shadow_column(
         self, table, client, monkeypatch,
     ):
-        """It used to store NULL in the shadow column and report SUCCESS."""
+        """It used to store NULL in the shadow column and report SUCCESS.  Now the column
+        is only proposed, and healing is not reached."""
         await _query(f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, "
                      "ingested_at TIMESTAMPTZ DEFAULT now(), amount BIGINT)")
         monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
             return_value=f"ALTER TABLE {table} ADD COLUMN amount_shadow TEXT"))
-        body, _ = await _heal(
+        body, heal = await _heal(
             client, monkeypatch, table,
             "INSERT INTO {t} (amount_shadow) VALUES (%s) RETURNING id", {"amount": "12 USD"})
         assert body["terminal_status"] == "DLQ", body["terminal_reason"]
+        heal.assert_not_awaited()
         assert await _query(f"SELECT count(*) FROM {table}") == [(0,)]
         assert [r[2] for r in await _dlq(table)] == [{"amount": "12 USD"}]
 

@@ -122,7 +122,8 @@ def route_after_ddl(state: GraphState) -> str:
 
     - None                  → validation (normal: proposals, or none needed)
     - DLQ / PENDING_REVIEW  → memory (set by ddl_node: LLM unavailable,
-                              LLM_CIRCUIT_OPEN, SHADOW_COLUMN_EXISTS — the
+                              LLM_CIRCUIT_OPEN, or a TYPE_CONFLICT whose
+                              proposal is already waiting for review — the
                               payload is dead-lettered; validation, execution
                               and healing must not run)
     - DB_UNAVAILABLE        → memory (defensive: the guard normally ends the
