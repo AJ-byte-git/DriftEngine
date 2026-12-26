@@ -294,7 +294,7 @@ Different source systems send different payload shapes. Source A sends flat JSON
 - `key_value_adapter.py` — interface defined, not implemented. Would convert `[{key, value, type}]` array to plain dict
 
 **`app/ingestion/schema_normalizer.py`**
-- After adapter runs, validates that the normalized payload has `target_table` (string) and `payload` (dict)
+- After adapter runs, validates that the normalized payload has `target_table` (string) and `payload` (dict), and validates and lower-cases the table name and the top-level keys
 - Rejects payloads missing required fields before they enter the queue
 - Returns `NormalizedPayload` dataclass
 
@@ -309,7 +309,11 @@ POST /ingest
   → pass to gateway layer
 ```
 
-`source_id` precedence: `X-Source-ID` header → `source_id` in the body → `"default"`; it must be 1–64 characters of `[A-Za-z0-9_.-]` (HTTP 400 otherwise). The adapter for a source comes from `SOURCE_ADAPTERS` (a JSON map `source_id → flat_json | nested_json | key_value`); unlisted sources use `flat_json`, and the two unimplemented adapters make `/ingest` answer **501**. Malformed JSON → 400; a missing or invalid `table` (must be a safe SQL identifier) or `payload` (non-empty object) → 422.
+`source_id` precedence: `X-Source-ID` header → `source_id` in the body → `"default"`; it must be 1–64 characters of `[A-Za-z0-9_.-]` (HTTP 400 otherwise). The adapter for a source comes from `SOURCE_ADAPTERS` (a JSON map `source_id → flat_json | nested_json | key_value`); unlisted sources use `flat_json`, and the two unimplemented adapters make `/ingest` answer **501**. Malformed JSON → 400; a missing or invalid `table` or `payload` (non-empty object) → 422.
+
+**Names:** `table` and the top-level payload keys must fully match `[A-Za-z_][A-Za-z0-9_]{0,62}` and are **lower-cased** by the schema normalizer, before rate limiting, idempotency, stream assignment and the job record. They become unquoted SQL identifiers, which PostgreSQL folds to lower case. 422 for any other key (the message names it), for two keys that differ only in case, and for DriftEngine's own tables or `pg_*` names as `table`. Keys inside nested objects are data and are stored as sent.
+
+**Content type:** both ingest routes accept only `Content-Type: application/json` (415 otherwise). Any other type, or none, can be sent by a web page on another origin without a CORS preflight.
 
 > **Phase 2:** `POST /ingest` stays synchronous — after the gateway checks it invokes the graph in-process and returns today's response shape. **Phase 3:** `POST /ingest` instead enqueues and returns `202` + `job_id`; `POST /ingest/sync` keeps the synchronous behaviour permanently for dev and demo (Amendment A1).
 
