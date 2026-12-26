@@ -265,7 +265,7 @@ POST /ingest
 | `nested_json_adapter.py` | Interface stub | Unwraps metadata envelope; extracts `target_table` from nested field |
 | `key_value_adapter.py` | Interface stub | Converts `[{key, value, type}]` array to plain dict |
 
-`schema_normalizer.py` validates that every normalized payload contains `target_table: str` and `payload: dict`. Payloads missing either field are rejected before queue entry. The table name and the top-level payload keys must match `[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`); any other key, two keys that differ only in case, and system tables get 422. So do the keys `id` and `ingested_at`, which DriftEngine fills itself, and a table name or key that is a PostgreSQL reserved word (`order`, `user`, `left`, ...; the list is PostgreSQL's own two reserved categories). Nested keys are stored as sent. The request must be `Content-Type: application/json` (415 otherwise).
+`schema_normalizer.py` validates that every normalized payload contains `target_table: str` and `payload: dict`. Payloads missing either field are rejected before queue entry. The table name and the top-level payload keys must match `[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`); any other key, two keys that differ only in case, and system tables get 422. So do the keys `id` and `ingested_at`, which DriftEngine fills itself, and a table name or key that is a PostgreSQL reserved word (`order`, `user`, `left`, ...; the list is PostgreSQL's own two reserved categories). Nested keys are stored as sent. A key that appears twice in one JSON object, at any depth, gets 422. The request must be `Content-Type: application/json` (415 otherwise).
 
 ---
 
@@ -380,7 +380,7 @@ Pure pattern matching on column names — no I/O, no async.
 | Name Pattern | Semantic Inference | PostgreSQL Type Override |
 |---|---|---|
 | `*_at`, `*_time`, `*_timestamp`, `*_date` | Temporal field | `TIMESTAMPTZ` |
-| `*_id`, `id_*` | Identifier / FK candidate | `BIGINT` (only when value is `int` or `bool`) |
+| `*_id`, `id_*` | Identifier / FK candidate | `BIGINT` (`TEXT` for a string) |
 | `is_*`, `has_*`, `can_*`, `was_*` | Boolean flag | `BOOLEAN` |
 | `*_count`, `*_total`, `*_qty`, `*_quantity` | Numeric aggregate | `BIGINT` |
 | `*_amount`, `*_price`, `*_cost`, `*_fee` | Monetary value | `NUMERIC(18,4)` |
@@ -390,7 +390,7 @@ Pure pattern matching on column names — no I/O, no async.
 | `*_log`, `*_events`, `*_history`, `*_updates` | Event series | `JSONB` |
 | `*_email`, `*_phone`, `*_address` | Contact field | `TEXT` |
 
-Layer 1 overrides raw type inference when a pattern matches. Overrides recorded in `SemanticContext.layer1_overrides`.
+A name only suggests a type. The override applies only if a column of that type keeps the actual value exactly; otherwise the column gets the type of the value (`line_total: 49.99` → `DOUBLE PRECISION`, `created_at: "now"` → `TEXT`). `BIGINT` and `NUMERIC(18,4)` take JSON numbers only (`NUMERIC(18,4)` at most 4 decimals), `BOOLEAN` only `true`/`false`, `JSONB` only objects and arrays, `TIMESTAMPTZ` only ISO 8601 dates and timestamps to the microsecond. Overrides recorded in `SemanticContext.layer1_overrides`.
 
 ### Layer 2 — Embedding-Based RAG Retrieval
 
@@ -488,6 +488,8 @@ All vector memory lives in PostgreSQL via the `pgvector` extension.
 - LLM output is raw text — not executed until Validation Layer clears it
 - `requires_human_review: True` for all `TYPE_CONFLICT` proposals
 
+An `ALTER COLUMN ... TYPE` runs only if it keeps every value the column can hold (to `TEXT`, `INT` → `BIGINT`, `REAL` → `DOUBLE PRECISION`, a longer `VARCHAR`, ...), and `USING` may only cast the column straight to the new type. Any other type change is not executed: the job ends in `PENDING_REVIEW`.
+
 Before proposing a shadow column for `TYPE_CONFLICT`, DDL node checks if any `{col}_*` column already exists. If yes: routes directly to DLQ with `failure_reason: SHADOW_COLUMN_EXISTS`.
 
 ---
@@ -552,8 +554,11 @@ On failure: return `ValidationResult(passed=False, terminal_status="PENDING_REVI
 7. On failure: increment `heal_attempts`, loop
 8. On exhaustion (`heal_attempts == max_retries`): route to DLQ, hand to MemoryAgent
 
+**The first INSERT is read back the same way.** If a column did not keep a value exactly (`"1.2345678"` into `NUMERIC(18,4)`), the row is rolled back and the payload goes to the DLQ as `VALUE_NOT_KEPT` without an LLM call: rewriting the INSERT cannot change a column type.
+
 **DLQ bypass conditions (no retry):**
 - `ValidationResult.failure_stage == "ALLOWLIST"`
+- `VALUE_NOT_KEPT` from the first INSERT
 - PostgreSQL error code `23505` (unique violation)
 - PostgreSQL error code `23503` (foreign key violation)
 
@@ -797,7 +802,7 @@ Failed payloads written to `dlq_ingestion_failures`:
 | `failed_at` | TIMESTAMPTZ | Failure timestamp |
 | `target_table` | TEXT | Intended destination table |
 | `raw_payload` | JSONB | Original payload |
-| `failure_reason` | TEXT | `TYPE_CONFLICT`, `VALIDATION_REJECTED`, `MAX_RETRIES_EXCEEDED`, `CONSTRAINT_VIOLATION`, `SHADOW_COLUMN_EXISTS`, `LLM_CIRCUIT_OPEN` |
+| `failure_reason` | TEXT | `TYPE_CONFLICT`, `VALIDATION_REJECTED`, `MAX_RETRIES_EXCEEDED`, `CONSTRAINT_VIOLATION`, `VALUE_NOT_KEPT`, `SHADOW_COLUMN_EXISTS`, `LLM_CIRCUIT_OPEN` |
 | `pg_error_message` | TEXT | PostgreSQL error |
 | `pg_traceback` | TEXT | Full traceback |
 | `retry_count` | INTEGER | Self-healing attempts made |
