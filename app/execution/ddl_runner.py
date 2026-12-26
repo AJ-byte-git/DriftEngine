@@ -10,7 +10,7 @@ Rules (from AGENT.md ## ExecutionAgent Node):
 - Only this module writes to schema_migration_log.
 - All DB access via parameterized queries — no f-strings with payload values.
 - The DDL is checked again here (one permitted statement, for the proposal's table and
-  column) and sent through execute_single, so nothing depends on the caller having
+  column, and no type change that could alter a value) and sent through execute_single, so nothing depends on the caller having
   validated it.
 """
 
@@ -24,6 +24,7 @@ from psycopg import AsyncConnection
 from app.agent.rule_engine import DDLProposal
 from app.db.connection import execute_single
 from app.validation.allowlist import check_ddl_target
+from app.validation.type_change import lossy_type_change
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,12 @@ async def run_ddl(
 
     try:
         async with conn.transaction():
+            reason = await lossy_type_change(ddl, conn)
+            if reason is not None:
+                logger.error("run_ddl: refused DDL %r: %s", ddl, reason)
+                message = f"DDL refused: {reason}"
+                raise DDLExecutionError(message=message, pg_error_message=message)
+
             # Execute the validated DDL statement.
             await execute_single(conn, ddl)
 

@@ -7,7 +7,8 @@ Rules (from AGENT.md ## ValidationAgent Node):
 - Re-query information_schema.columns — NEVER use cached snapshot.
 - For ADD COLUMN: confirm column does NOT yet exist.
 - For ALTER COLUMN TYPE: confirm column exists AND current type matches
-  DriftItem.existing_pg_type.
+  DriftItem.existing_pg_type AND the change keeps every existing value
+  (type_change.py).
 - failure_stage: "SCHEMA_DIFF"
 - Schema diff check is SKIPPED for INSERT rewrites from HealingAgent
   (syntax + allowlist only).
@@ -22,6 +23,7 @@ import logging
 from psycopg import AsyncConnection
 
 from app.validation.syntax import ValidationResult, get_parse_tree
+from app.validation.type_change import lossy_type_change
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +196,17 @@ async def check_schema_diff(
                     ),
                     failure_stage="SCHEMA_DIFF",
                 )
+
+        try:
+            reason = await lossy_type_change(sql, conn)
+        except Exception as exc:  # noqa: BLE001 — unproven is not permitted
+            logger.error("check_schema_diff: type change check failed — %s", exc)
+            reason = f"Could not check the type change: {type(exc).__name__}"
+        if reason is not None:
+            logger.info("check_schema_diff: ALTER_COLUMN_TYPE rejected — %s", reason)
+            return ValidationResult(
+                passed=False, failure_reason=reason, failure_stage="SCHEMA_DIFF"
+            )
 
         logger.debug("check_schema_diff: ALTER_COLUMN_TYPE passed")
         return ValidationResult(passed=True)

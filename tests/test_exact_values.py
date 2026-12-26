@@ -6,6 +6,7 @@ was not kept exactly (session B6 follow-up).
 
   1. a column name chose a type that could not hold the value     → the value's type
   2. only a healed INSERT was read back                           → the first one too
+  3. LLM DDL could narrow a column that has data                  → PENDING_REVIEW
 
 Postgres: etl_test (localhost:5433).  Redis: DB 15 on localhost:6380.
 """
@@ -16,17 +17,21 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
+import psycopg
 import pytest
 
 from app.agent import llm_agent
+from app.agent.rule_engine import DDLProposal
+from app.execution.ddl_runner import DDLExecutionError, run_ddl
 from app.execution.insert_builder import build_insert
 from app.execution.verified_insert import ValueNotKeptError, execute_verified_insert
 from app.graph.nodes import ddl_node as ddl_node_mod
 from app.inspector.catalog import ColumnDefinition
 from app.inspector.drift import DriftType, classify_drift
 from app.semantic.naming_conventions import apply_layer1
+from app.validation.type_change import lossy_type_change
 
-from tests.test_connectivity_guard import live_primary  # noqa: F401 — fixture
+from tests.test_connectivity_guard import _PLAIN_DSN, live_primary  # noqa: F401 — fixture
 from tests.test_ingest_hardening import _query
 from tests.test_ingest_route import (  # noqa: F401 — fixtures
     client,
@@ -269,3 +274,119 @@ async def test_a_payload_key_without_a_column_is_not_dropped(db_conn):
         await execute_verified_insert(stmt, "rb_missing", payload, db_conn)
     cur = await db_conn.execute("SELECT count(*) FROM rb_missing")
     assert await cur.fetchone() == (0,)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 3 — ALTER COLUMN ... TYPE may only keep every value
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.parametrize("old,change,kept", [
+    # the rule engine's widenings (app/inspector/drift.py)
+    ("integer", "BIGINT", True),
+    ("smallint", "integer", True),
+    ("smallint", "BIGINT", True),
+    ("varchar(10)", "TEXT", True),
+    ("real", "DOUBLE PRECISION", True),
+    ("numeric(18,4)", "numeric", True),
+    ("numeric", "decimal", True),
+    # other lossless changes
+    ("double precision", "text", True),
+    ("jsonb", "text", True),
+    ("timestamptz", "text USING v::text", True),
+    ("integer[]", "text", True),
+    ("varchar(10)", "varchar(20)", True),
+    ("char(5)", "varchar(5)", True),
+    ("numeric(10,2)", "numeric(12,4)", True),
+    ("integer", "numeric(10,0)", True),
+    ("bigint", "bigint USING v", True),
+    # anything else
+    ("double precision", "bigint", False),
+    ("double precision", "numeric", False),
+    ("double precision", "real", False),
+    ("bigint", "integer", False),
+    ("bigint", "double precision", False),
+    ("numeric", "numeric(18,4)", False),
+    ("numeric(10,2)", "numeric(10,4)", False),
+    ("integer", "numeric(5,0)", False),
+    ("text", "bigint", False),
+    ("text", "varchar(10)", False),
+    ("text", "jsonb", False),
+    ("varchar(20)", "varchar(10)", False),
+    ("json", "jsonb", False),
+    ("timestamptz", "date", False),
+    ("timestamptz", "timestamp", False),
+    ("timestamptz", "timestamptz(0)", False),
+    ("boolean", "integer", False),
+    ("text", "text[] USING v::text[]", False),
+    ("double precision", "text USING v::bigint::text", False),
+    ("double precision", "text USING v::bigint", False),
+    ("text", "text USING v::varchar", False),
+])
+async def test_which_type_changes_keep_every_value(db_conn, old, change, kept):
+    await db_conn.execute(f"CREATE TABLE tc_probe (id BIGSERIAL PRIMARY KEY, v {old})")
+    reason = await lossy_type_change(f"ALTER TABLE tc_probe ALTER COLUMN v TYPE {change}", db_conn)
+    assert (reason is None) is kept, reason
+
+
+async def _ratio(table: str) -> None:
+    await _query(f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, "
+                 "ingested_at TIMESTAMPTZ DEFAULT now(), ratio DOUBLE PRECISION)")
+    await _query(f"INSERT INTO {table} (ratio) VALUES (1.75)")
+
+
+async def _assert_untouched(table: str) -> None:
+    assert await _types(table) == {"ratio": "double precision"}
+    assert await _query(f"SELECT ratio FROM {table}") == [(1.75,)]
+    assert await _query(
+        "SELECT count(*) FROM schema_migration_log WHERE table_name = %s", table) == [(0,)]
+
+
+@pytest.mark.parametrize("change", ["bigint", "text USING ratio::bigint::text"])
+async def test_llm_narrowing_is_held_for_review(table, client, monkeypatch, no_heal, change):
+    await _ratio(table)
+    monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
+        return_value=f"ALTER TABLE {table} ALTER COLUMN ratio TYPE {change}"))
+    body = await _send(client, table, {"ratio": "n/a"})
+
+    assert body["terminal_status"] == "PENDING_REVIEW", body["terminal_reason"]
+    assert body["terminal_reason"].startswith("Validation failed (SCHEMA_DIFF)")
+    assert body["trace_execution"] is None
+    no_heal.assert_not_awaited()
+    await _assert_untouched(table)
+
+
+def _proposal(table: str, ddl: str, column: str = "ratio", *, llm: bool) -> DDLProposal:
+    return DDLProposal(
+        ddl_statement=ddl, drift_type_label="TYPE_WIDENING", llm_generated=llm,
+        requires_human_review=False, column_name=column, target_table=table)
+
+
+async def test_cached_narrowing_is_held_for_review(table, client, monkeypatch, no_heal):
+    await _ratio(table)
+    cached = _proposal(table, f"ALTER TABLE {table} ALTER COLUMN ratio TYPE bigint", llm=True)
+    monkeypatch.setattr(ddl_node_mod, "ddl_dedup", AsyncMock(return_value=[cached]))
+    monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
+        side_effect=AssertionError("the cache was not used")))
+    body = await _send(client, table, {"ratio": "n/a"})
+    assert body["terminal_status"] == "PENDING_REVIEW", body["terminal_reason"]
+    await _assert_untouched(table)
+
+
+async def test_run_ddl_refuses_narrowing_on_its_own(table, client):
+    await _ratio(table)
+    proposal = _proposal(table, f"ALTER TABLE {table} ALTER COLUMN ratio TYPE bigint", llm=True)
+    async with await psycopg.AsyncConnection.connect(_PLAIN_DSN) as conn:
+        with pytest.raises(DDLExecutionError, match="could lose"):
+            await run_ddl(proposal, {}, None, conn)
+    await _assert_untouched(table)
+
+
+async def test_the_rule_engine_still_widens_and_keeps_the_rows(table, client, no_heal):
+    await _query(f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, "
+                 "ingested_at TIMESTAMPTZ DEFAULT now(), a integer, b real, c varchar(3))")
+    await _query(f"INSERT INTO {table} (a, b, c) VALUES (7, 1.5, 'abc')")
+    body = await _send(client, table, {"a": 2**40, "b": 0.1, "c": "longer"})
+    assert body["terminal_status"] == "SUCCESS", body["terminal_reason"]
+    assert await _types(table) == {"a": "bigint", "b": "double precision", "c": "text"}
+    assert await _query(f"SELECT a, b, c FROM {table} ORDER BY id") == [
+        (7, 1.5, "abc"), (2**40, 0.1, "longer")]
