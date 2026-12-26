@@ -31,6 +31,12 @@ class ColumnDefinition:
     is_nullable: str        # "YES" | "NO"
     udt_name: str           # underlying type name (e.g. "int4", "varchar")
 
+    # Limits of the type; None if it has none.
+    character_maximum_length: int | None = None     # varchar(n), char(n)
+    numeric_precision: int | None = None            # numeric(p, s)
+    numeric_scale: int | None = None
+    datetime_precision: int | None = None           # fraction digits of a time type
+
 
 async def table_exists(table_name: str, conn: AsyncConnection) -> bool:
     """Return True if *table_name* exists in the public schema."""
@@ -56,7 +62,11 @@ async def get_columns(table_name: str, conn: AsyncConnection) -> list[ColumnDefi
                data_type,
                ordinal_position,
                is_nullable,
-               udt_name
+               udt_name,
+               character_maximum_length,
+               numeric_precision,
+               numeric_scale,
+               datetime_precision
         FROM information_schema.columns
         WHERE table_schema = 'public'
           AND table_name   = %s
@@ -72,6 +82,10 @@ async def get_columns(table_name: str, conn: AsyncConnection) -> list[ColumnDefi
             ordinal_position=row[2],
             is_nullable=row[3],
             udt_name=row[4],
+            character_maximum_length=row[5],
+            numeric_precision=row[6],
+            numeric_scale=row[7],
+            datetime_precision=row[8],
         )
         for row in rows
     ]

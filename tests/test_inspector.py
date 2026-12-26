@@ -148,7 +148,8 @@ class TestClassifyDrift:
         assert item.inferred_pg_type == "BIGINT"
 
     def test_type_widening_varchar_to_text(self):
-        col = ColumnDefinition("label", "character varying", 3, "YES", "varchar")
+        col = ColumnDefinition(
+            "label", "character varying", 3, "YES", "varchar", character_maximum_length=4)
         item = classify_drift("label", "hello", col)
         assert item.drift_type == DriftType.TYPE_WIDENING
         assert item.inferred_pg_type == "TEXT"
@@ -170,10 +171,10 @@ class TestClassifyDrift:
         item = classify_drift("price", "N/A", col)
         assert item.drift_type == DriftType.TYPE_CONFLICT
 
-    def test_type_conflict_text_to_narrower(self):
+    def test_a_text_column_holds_a_number(self):
         col = ColumnDefinition("description", "text", 5, "YES", "text")
         item = classify_drift("description", 42, col)
-        assert item.drift_type == DriftType.TYPE_CONFLICT
+        assert item.drift_type == DriftType.NO_DRIFT
 
     def test_type_conflict_jsonb_to_scalar(self):
         col = ColumnDefinition("data", "jsonb", 6, "YES", "jsonb")

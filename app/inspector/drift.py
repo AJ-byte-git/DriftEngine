@@ -7,17 +7,21 @@ inference, and the safe type-widening matrix.
 Rules (from AGENT.md ## InspectorAgent Node):
 - bool must be checked BEFORE int (bool is a subclass of int in Python).
 - None values → skip, produce no DriftItem.
-- Safe widening matrix applied when incoming inferred type differs from existing.
+- A value the existing column holds exactly is not drift (column_fit.py), whatever its
+  JSON type.  Only if it does not fit: TYPE_WIDENING when the matrix has a wider type
+  that does hold it, else TYPE_CONFLICT.
 - No I/O — pure logic only. DB access is in catalog.py.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from app.inspector.catalog import ColumnDefinition
+from app.inspector.column_fit import INTEGER_RANGES, column_holds, parse_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -27,11 +31,11 @@ logger = logging.getLogger(__name__)
 class DriftType(str, Enum):
     """Classification of the schema drift detected for a single payload key."""
 
-    NO_DRIFT      = "NO_DRIFT"       # Column exists, types compatible
+    NO_DRIFT      = "NO_DRIFT"       # Column exists and holds the value exactly
     NEW_SCALAR    = "NEW_SCALAR"     # Column absent, value is a scalar
     NEW_NESTED    = "NEW_NESTED"     # Column absent, value is dict or list
-    TYPE_WIDENING = "TYPE_WIDENING"  # Column exists, safe widening available
-    TYPE_CONFLICT = "TYPE_CONFLICT"  # Column exists, incompatible type change
+    TYPE_WIDENING = "TYPE_WIDENING"  # Column exists, a safe widening holds the value
+    TYPE_CONFLICT = "TYPE_CONFLICT"  # Column exists, the value does not fit
 
 
 # ── Dataclasses ───────────────────────────────────────────────────────────────
@@ -74,28 +78,26 @@ class DriftReport:
             for i in self.drift_items
         )
 
+    @property
+    def conflicts(self) -> list[DriftItem]:
+        """The items whose value does not fit its column."""
+        return [i for i in self.drift_items if i.drift_type == DriftType.TYPE_CONFLICT]
+
+    def conflict_reason(self, outcome: str) -> str:
+        """The terminal_reason of a payload dead-lettered as TYPE_CONFLICT (no values)."""
+        columns = ", ".join(
+            f"{i.column_name} is {i.existing_pg_type}, got {i.inferred_pg_type}"
+            for i in self.conflicts
+        )
+        return f"TYPE_CONFLICT: {columns}. {outcome}; nothing was executed."
+
 
 # ── Type inference ────────────────────────────────────────────────────────────
 
-
-import re as _re
-
-# ISO 8601 timestamp pattern — matches values like "2026-09-22T14:00:00Z" or
-# "2026-09-22T14:00:00+05:30". These should infer TIMESTAMPTZ, not TEXT, so
-# they produce NO_DRIFT against an existing TIMESTAMPTZ column rather than
-# a false TYPE_CONFLICT.
-_ISO8601_PATTERN = _re.compile(
+# ISO 8601 timestamp with a zone: "2026-09-22T14:00:00Z", "2026-09-22T14:00:00+05:30".
+_ISO8601_PATTERN = re.compile(
     r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})'
 )
-
-
-# A seventh or later fraction digit that is not zero: PostgreSQL keeps microseconds.
-_SUB_MICROSECOND = _re.compile(r'\.\d{6}\d*[1-9]')
-
-
-def has_sub_microseconds(text: str) -> bool:
-    """True if the time in *text* is finer than a PostgreSQL time type can hold."""
-    return _SUB_MICROSECOND.search(text) is not None
 
 
 def infer_pg_type(value: object) -> str | None:
@@ -107,9 +109,9 @@ def infer_pg_type(value: object) -> str | None:
     Order:
       1. None   → None (skip)
       2. bool   → BOOLEAN  (must precede int — bool is a subclass of int)
-      3. int    → BIGINT
+      3. int    → BIGINT, or NUMERIC outside its range
       4. float  → DOUBLE PRECISION
-      5. str    → TIMESTAMPTZ if ISO 8601 timestamp pattern, else TEXT
+      5. str    → TIMESTAMPTZ if an ISO 8601 timestamp that type can hold, else TEXT
       6. dict   → JSONB
       7. list   → JSONB
     """
@@ -118,12 +120,13 @@ def infer_pg_type(value: object) -> str | None:
     if isinstance(value, bool):
         return "BOOLEAN"
     if isinstance(value, int):
-        return "BIGINT"
+        low, high = INTEGER_RANGES["bigint"]
+        return "BIGINT" if low <= value <= high else "NUMERIC"
     if isinstance(value, float):
         return "DOUBLE PRECISION"
     if isinstance(value, str):
         # fullmatch: ``$`` would also accept a trailing newline.
-        if _ISO8601_PATTERN.fullmatch(value):
+        if _ISO8601_PATTERN.fullmatch(value) and parse_timestamp(value):
             return "TIMESTAMPTZ"
         return "TEXT"
     if isinstance(value, dict):
@@ -136,62 +139,20 @@ def infer_pg_type(value: object) -> str | None:
 
 # ── Safe widening matrix ──────────────────────────────────────────────────────
 
-# Maps (normalised existing_pg_type, incoming_inferred_type) → safe widening target.
-# If a pair is not in this dict it is NOT a safe widening.
+# (existing type, incoming inferred type) → the wider type to change the column to.
+# Consulted only for a value the column does not hold, and used only if the wider type
+# holds it.  A pair that is not listed is a TYPE_CONFLICT.
 _SAFE_WIDENINGS: dict[tuple[str, str], str] = {
     ("integer",           "BIGINT"):           "BIGINT",
-    ("smallint",          "integer"):          "integer",
     ("smallint",          "BIGINT"):           "BIGINT",
     ("character varying", "TEXT"):             "TEXT",
     ("real",              "DOUBLE PRECISION"): "DOUBLE PRECISION",
-    # Numeric family — float value against any numeric/decimal/real column is
-    # semantically compatible. Treat as NO_DRIFT or widening rather than conflict.
-    # DOUBLE PRECISION incoming against NUMERIC/DECIMAL existing → widen to NUMERIC
-    # so precision is preserved.
+    ("real",              "BIGINT"):           "DOUBLE PRECISION",
+    # A number too long for numeric(p,s): plain numeric has no such limit.
     ("numeric",           "DOUBLE PRECISION"): "numeric",
-    ("decimal",           "DOUBLE PRECISION"): "decimal",
-    # real → DOUBLE PRECISION already covered above.
-    # DOUBLE PRECISION existing + DOUBLE PRECISION incoming → exact match, handled before widening.
+    ("numeric",           "BIGINT"):           "numeric",
+    ("numeric",           "NUMERIC"):          "numeric",
 }
-
-
-def _normalise_pg_type(pg_type: str) -> str:
-    """Lower-case, strip whitespace, and resolve PostgreSQL type aliases.
-
-    PostgreSQL information_schema reports verbose names (e.g. "timestamp with
-    time zone") while our inference produces canonical short names ("TIMESTAMPTZ").
-    Normalise both sides to the same canonical form for comparison.
-    """
-    t = pg_type.strip().lower()
-    # Resolve PostgreSQL verbose aliases → canonical short names
-    _aliases = {
-        "timestamp with time zone":    "timestamptz",
-        "timestamp without time zone": "timestamp",
-        "character varying":           "character varying",  # kept as-is (widening matrix uses it)
-        "double precision":            "double precision",   # kept as-is
-        "boolean":                     "boolean",
-        "bigint":                      "bigint",
-        "integer":                     "integer",
-        "smallint":                    "smallint",
-        "text":                        "text",
-        "jsonb":                       "jsonb",
-        "real":                        "real",
-        "numeric":                     "numeric",
-        "decimal":                     "decimal",
-    }
-    # Normalise our inferred short names to lowercase for matching
-    _inferred_norm = {
-        "timestamptz":      "timestamptz",
-        "timestamp":        "timestamp",
-        "bigint":           "bigint",
-        "boolean":          "boolean",
-        "double precision": "double precision",
-        "text":             "text",
-        "jsonb":            "jsonb",
-        "numeric(18,4)":    "numeric",   # map inferred NUMERIC(18,4) → "numeric" for matrix lookup
-        "numeric":          "numeric",
-    }
-    return _aliases.get(t) or _inferred_norm.get(t) or t
 
 
 def classify_drift(
@@ -218,17 +179,6 @@ def classify_drift(
 
     sample = repr(value)[:200]
 
-    # timestamptz would round a sub-microsecond timestamp, so it is text wherever that
-    # choice is still open.  An existing timestamptz column is left alone: the INSERT
-    # read-back dead-letters the row.
-    if (
-        inferred == "TIMESTAMPTZ"
-        and has_sub_microseconds(value)
-        and (existing_col is None
-             or _normalise_pg_type(existing_col.data_type) != "timestamptz")
-    ):
-        inferred = "TEXT"
-
     # ── New column ────────────────────────────────────────────────────────────
     if existing_col is None:
         drift_type = DriftType.NEW_NESTED if inferred == "JSONB" else DriftType.NEW_SCALAR
@@ -241,35 +191,24 @@ def classify_drift(
         )
 
     # ── Existing column ───────────────────────────────────────────────────────
-    existing_norm = _normalise_pg_type(existing_col.data_type)
-    inferred_norm = _normalise_pg_type(inferred)
+    existing_type = existing_col.data_type.strip().lower()
+    if isinstance(value, str) and existing_type == "character varying":
+        inferred = "TEXT"           # a timestamp is only a string to this column
 
-    # Exact match (case-insensitive) — no drift.  A whole number also fits a double
-    # precision column; the INSERT read-back catches one too large to be exact.
-    if existing_norm == inferred_norm or (existing_norm, inferred) == ("double precision", "BIGINT"):
-        return DriftItem(
-            column_name=column_name,
-            drift_type=DriftType.NO_DRIFT,
-            inferred_pg_type=inferred,
-            existing_pg_type=existing_col.data_type,
-            value_sample=sample,
+    drift_type = DriftType.TYPE_CONFLICT
+    if column_holds(existing_col, value):
+        drift_type = DriftType.NO_DRIFT
+    elif wider := _SAFE_WIDENINGS.get((existing_type, inferred)):
+        widened_col = replace(
+            existing_col, data_type=wider, character_maximum_length=None,
+            numeric_precision=None, numeric_scale=None,
         )
+        if column_holds(widened_col, value):
+            drift_type, inferred = DriftType.TYPE_WIDENING, wider
 
-    # Check safe widening matrix.
-    widened = _SAFE_WIDENINGS.get((existing_norm, inferred))
-    if widened:
-        return DriftItem(
-            column_name=column_name,
-            drift_type=DriftType.TYPE_WIDENING,
-            inferred_pg_type=widened,
-            existing_pg_type=existing_col.data_type,
-            value_sample=sample,
-        )
-
-    # Incompatible type change.
     return DriftItem(
         column_name=column_name,
-        drift_type=DriftType.TYPE_CONFLICT,
+        drift_type=drift_type,
         inferred_pg_type=inferred,
         existing_pg_type=existing_col.data_type,
         value_sample=sample,

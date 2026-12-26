@@ -25,7 +25,7 @@ from psycopg.rows import dict_row
 
 from app.execution.insert_builder import InsertStatement
 from app.execution.query_runner import InsertExecutionError, execute_insert
-from app.inspector.drift import has_sub_microseconds
+from app.inspector.column_fit import BOOLEAN_TEXT, has_sub_microseconds
 
 logger = logging.getLogger(__name__)
 
@@ -37,14 +37,9 @@ class ValueNotKeptError(InsertExecutionError):
         super().__init__(message=message, pg_error_message=message)
         self.last_sql = last_sql
 
+
 # Type OID of char(n), which PostgreSQL pads with spaces.
 _BPCHAR_OID = 1042
-
-# The spellings PostgreSQL reads as a boolean.
-_BOOLEAN_TEXT = {
-    True: frozenset({"t", "true", "y", "yes", "on", "1"}),
-    False: frozenset({"f", "false", "n", "no", "off", "0"}),
-}
 
 
 async def execute_verified_insert(
@@ -95,8 +90,9 @@ async def _values_not_stored(
         return sorted(expected)
     stored = dict(rows[0])
     for key in padded & expected.keys():    # char(n): trailing spaces mean nothing
-        if isinstance(stored[key], str) and isinstance(expected[key], str):
-            stored[key], expected[key] = stored[key].rstrip(" "), expected[key].rstrip(" ")
+        for row in (stored, expected):
+            if isinstance(row[key], str):
+                row[key] = row[key].rstrip(" ")
     return sorted(k for k, v in expected.items() if not _same_value(v, stored.get(k)))
 
 
@@ -113,7 +109,7 @@ def _same_value(sent: object, stored: object) -> bool:
             return _same_json(sent, json.loads(stored) if isinstance(stored, str) else stored)
         if isinstance(sent, bool):
             if isinstance(stored, str):
-                return stored.lower() in _BOOLEAN_TEXT[sent]
+                return stored.lower() in BOOLEAN_TEXT[sent]
             return stored == sent
         if isinstance(sent, (int, float)):
             if isinstance(stored, datetime):        # to_timestamp(epoch seconds)
@@ -132,7 +128,7 @@ def _same_as_text(sent: str, stored: object) -> bool:
     if isinstance(stored, str):
         return stored == sent
     if isinstance(stored, bool):
-        return text.lower() in _BOOLEAN_TEXT[stored]
+        return text.lower() in BOOLEAN_TEXT[stored]
     if isinstance(stored, (int, float, Decimal)):
         return _same_number(Decimal(text), stored)
     if isinstance(stored, (datetime, time)) and has_sub_microseconds(text):

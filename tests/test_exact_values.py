@@ -6,6 +6,7 @@ was not kept exactly (session B6 follow-up).
 
   1. a column name chose a type that could not hold the value     → the value's type
   2. only a healed INSERT was read back                           → the first one too
+     (the inspector now stops such a value first, test_type_conflicts.py)
   3. LLM DDL could narrow a column that has data                  → PENDING_REVIEW
   4. of two equal keys in the JSON body the last one won          → 422
 
@@ -29,6 +30,7 @@ from app.execution.insert_builder import build_insert
 from app.execution.verified_insert import ValueNotKeptError, execute_verified_insert
 from app.graph.nodes import ddl_node as ddl_node_mod
 from app.inspector.catalog import ColumnDefinition
+from app.inspector import drift
 from app.inspector.drift import DriftType, classify_drift
 from app.semantic.naming_conventions import apply_layer1
 from app.validation.type_change import lossy_type_change
@@ -120,8 +122,8 @@ def test_a_name_rule_applies_only_if_its_type_holds_the_value(name, value, expec
 
 
 @pytest.mark.parametrize("existing,expected", [
-    (None, "TEXT"), ("text", "TEXT"), ("timestamp with time zone", "TIMESTAMPTZ")])
-def test_a_sub_microsecond_timestamp_is_text_where_the_type_is_open(existing, expected):
+    (None, "TEXT"), ("text", "TEXT"), ("timestamp with time zone", "TEXT")])
+def test_a_sub_microsecond_timestamp_is_text(existing, expected):
     column = existing and ColumnDefinition("seen", existing, 3, "YES", "x")
     item = classify_drift("seen", "2026-01-02T03:04:05.123456789Z", column)
     assert item.inferred_pg_type == expected
@@ -154,8 +156,6 @@ class TestNameRulesEndToEnd:
         assert await _query(f"SELECT line_total FROM {table} ORDER BY id") == [
             (49.99,), (50.0,), (51.0,)]
 
-        body = await _send(client, table, {"line_total": 2**53 + 1})    # not exact
-        assert body["terminal_reason"].startswith("DLQ bypass: VALUE_NOT_KEPT")
 
     async def test_a_fitting_value_still_gets_the_rule_type(self, table, client, no_heal):
         body = await _send(client, table, {
@@ -205,10 +205,10 @@ async def _existing(table: str, column_type: str) -> None:
 
 
 @pytest.fixture
-def shadow(monkeypatch, table) -> None:
-    """A string for a typed column is a TYPE_CONFLICT: the LLM adds a shadow column."""
+def no_conflict(monkeypatch) -> None:
+    """A value the column holds must not reach the LLM."""
     monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
-        return_value=f"ALTER TABLE {table} ADD COLUMN v_shadow TEXT"))
+        side_effect=AssertionError("treated as a type conflict")))
 
 
 @pytest.mark.parametrize("column_type,value", [
@@ -227,7 +227,7 @@ def shadow(monkeypatch, table) -> None:
     ("integer", " 42 "),
     ("numeric(18,4)", "19.990"),
     ("numeric(18,4)", 19.99),
-    ("numeric(18,4)", 1.2345678),           # the widening rule drops the typmod first
+    ("numeric(18,4)", 1.2345678),           # widened to numeric first
     ("numeric", 0.30000000000000004),
     ("numeric", "123456789012345678.123456789"),
     ("double precision", "0.1"),
@@ -245,11 +245,13 @@ def shadow(monkeypatch, table) -> None:
     ("uuid", "6F9619FF-8B86-D011-B42D-00C04FC964FF"),
 ])
 async def test_a_value_the_column_holds_succeeds(
-    table, client, no_heal, shadow, column_type, value,
+    table, client, no_heal, no_conflict, column_type, value,
 ):
     await _existing(table, column_type)
     body = await _send(client, table, {"v": value})
     assert body["terminal_status"] == "SUCCESS", body["terminal_reason"]
+    assert [i["drift_type"] for i in body["trace_inspector"]["drift_items"]] == [
+        "TYPE_WIDENING" if value == 1.2345678 else "NO_DRIFT"]
     assert await _query(f"SELECT count(*) FROM {table} WHERE v IS NOT NULL") == [(1,)]
     no_heal.assert_not_awaited()
 
@@ -265,9 +267,11 @@ async def test_a_value_the_column_holds_succeeds(
     ("jsonb", '{"a": 1, "a": 2}'),
     ("boolean", "of"),                                  # PostgreSQL reads it as off
 ])
-async def test_a_value_the_column_cannot_hold_goes_to_the_dlq_without_healing(
-    table, client, no_heal, shadow, column_type, value,
+async def test_the_read_back_stops_a_value_the_inspector_let_through(
+    table, client, no_heal, no_conflict, monkeypatch, column_type, value,
 ):
+    """The safety net on its own: the inspector is made to accept everything."""
+    monkeypatch.setattr(drift, "column_holds", lambda *_: True)
     await _existing(table, column_type)
     body = await _send(client, table, {"v": value})
 

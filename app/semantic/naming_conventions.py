@@ -14,11 +14,10 @@ Rules (from AGENT.md ## SemanticAnalysisAgent Node):
 
 from __future__ import annotations
 
-import re
-from datetime import datetime
 from decimal import Decimal
 
-from app.inspector.drift import DriftType, has_sub_microseconds
+from app.inspector.column_fit import INTEGER_RANGES, parse_timestamp
+from app.inspector.drift import DriftType
 
 
 # ── Pattern table ─────────────────────────────────────────────────────────────
@@ -59,13 +58,6 @@ _LAYER1_RULES: list[tuple[callable, str]] = [
 ]
 
 
-# A date, optionally with a time and an offset — and nothing else.  PostgreSQL also reads
-# "now", "today" or "infinity" as timestamps, and stores something other than the text.
-_ISO_TIMESTAMP = re.compile(
-    r"\d{4}-\d{2}-\d{2}([Tt ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?([Zz]|[+-]\d{2}(:?\d{2})?)?)?"
-)
-
-
 def _holds(pg_type: str, value: object) -> bool:
     """True if a new column of *pg_type* keeps the JSON *value* exactly."""
     if pg_type == "TEXT":
@@ -75,19 +67,16 @@ def _holds(pg_type: str, value: object) -> bool:
     if pg_type == "BOOLEAN":
         return isinstance(value, bool)
     if pg_type == "TIMESTAMPTZ":
-        if not isinstance(value, str) or not _ISO_TIMESTAMP.fullmatch(value):
-            return False
-        try:
-            datetime.fromisoformat(value.upper())       # rejects month 13 and the like
-        except ValueError:
-            return False
-        return not has_sub_microseconds(value)
+        # PostgreSQL also reads "now", "today" or "infinity" as timestamps, and stores
+        # something other than the text.
+        return parse_timestamp(value) is not None
 
     # The numeric types take JSON numbers only: "007" is not 7.
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     if pg_type == "BIGINT":
-        return isinstance(value, int) and -(2**63) <= value < 2**63
+        low, high = INTEGER_RANGES["bigint"]
+        return isinstance(value, int) and low <= value <= high
     number = Decimal(repr(value))                       # NUMERIC(18,4)
     return number.is_finite() and abs(number) < 10**14 and number == round(number, 4)
 
