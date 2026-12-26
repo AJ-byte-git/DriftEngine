@@ -33,12 +33,13 @@ Resilience (plan.md § Layer 7, master decision 25):
 """
 
 import logging
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 import psycopg
 import psycopg_pool
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, AsyncCursor
 
 from app.config import settings
 from app.resilience.retry import retry
@@ -149,6 +150,19 @@ def get_replica_pool() -> psycopg_pool.AsyncConnectionPool:
             "Ensure init_pool() is awaited during application startup."
         )
     return replica_pool
+
+
+async def execute_single(
+    conn: AsyncConnection, sql: str, params: Sequence[Any] | None = None
+) -> AsyncCursor:
+    """Execute *sql*, which PostgreSQL rejects if it holds more than one statement.
+
+    Use this for every statement that is not a literal in our own code.  A plain
+    ``conn.execute(sql)`` without parameters uses the simple query protocol, which runs
+    ``a; b; c`` as three statements.  ``binary=True`` makes psycopg use the extended
+    protocol, where the server refuses that with a syntax error (42601).
+    """
+    return await conn.execute(sql, params, binary=True)
 
 
 # Pool-level errors that must never be retried: PoolTimeout already waited the

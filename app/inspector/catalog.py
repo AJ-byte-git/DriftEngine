@@ -15,6 +15,9 @@ from dataclasses import dataclass
 
 from psycopg import AsyncConnection
 
+from app.db.connection import execute_single
+from app.db.identifiers import IDENTIFIER_RULE, check_target_table, is_safe_identifier
+
 logger = logging.getLogger(__name__)
 
 
@@ -86,9 +89,10 @@ async def bootstrap_user_table(table_name: str, conn: AsyncConnection) -> None:
     """
     logger.info("Bootstrapping user table: %s", table_name)
 
-    # Table names cannot be parameterised in DDL; we validate the name is
-    # safe (identifier-only characters) before interpolating.
+    # Table names cannot be parameterised in DDL, so the name is checked before it is
+    # interpolated: identifier characters only, lower-case, not a system table.
     _validate_identifier(table_name)
+    check_target_table(table_name)
 
     ddl = f"""
         CREATE TABLE IF NOT EXISTS {table_name} (
@@ -97,7 +101,7 @@ async def bootstrap_user_table(table_name: str, conn: AsyncConnection) -> None:
         )
     """
     async with conn.transaction():
-        await conn.execute(ddl)
+        await execute_single(conn, ddl)
 
     logger.info("User table ready: %s", table_name)
 
@@ -105,16 +109,11 @@ async def bootstrap_user_table(table_name: str, conn: AsyncConnection) -> None:
 def _validate_identifier(name: str) -> None:
     """Raise ValueError if *name* contains characters unsafe for a SQL identifier.
 
-    Permits letters, digits, and underscores only — consistent with standard
-    PostgreSQL unquoted identifier rules.
-
-    Uses ``fullmatch``: a ``re.match(r"^...$")`` check also accepts a trailing
-    newline (``$`` matches just before a final newline character), so a name
-    ending in a newline would pass.
+    Permits letters, digits, and underscores only, at most 63 characters (PostgreSQL
+    silently cuts longer names).
     """
-    import re
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+    if not is_safe_identifier(name):
         raise ValueError(
-            f"Table name {name!r} contains characters that are not safe for "
-            "use as an unquoted SQL identifier."
+            f"Table name {name!r:.100} is not safe for use as an unquoted SQL "
+            f"identifier: it must match {IDENTIFIER_RULE}."
         )
