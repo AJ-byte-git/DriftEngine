@@ -24,7 +24,7 @@ from app.db.identifiers import RESERVED_WORDS
 from app.execution.insert_builder import InsertStatement, bind_value
 from app.execution.query_runner import InsertExecutionError
 from app.graph.nodes import ddl_node as ddl_node_mod
-from app.healing.loop import _execute_rewrite
+from app.execution.verified_insert import execute_verified_insert
 from app.ingestion import schema_normalizer
 from app.ingestion.errors import PayloadValidationError
 from app.ingestion.models import NormalizedPayload
@@ -286,9 +286,9 @@ async def test_read_back_compares_real_column_types(db_conn, column_type, expres
     params = [bind_value(value)] if "%s" in expression else []
     stmt = InsertStatement(f"INSERT INTO {name} (v) VALUES ({expression}) RETURNING id", params)
     if kept:
-        await _execute_rewrite(stmt, name, {"v": value}, db_conn)
+        await execute_verified_insert(stmt, name, {"v": value}, db_conn)
     else:
         with pytest.raises(InsertExecutionError):
-            await _execute_rewrite(stmt, name, {"v": value}, db_conn)
+            await execute_verified_insert(stmt, name, {"v": value}, db_conn)
     cur = await db_conn.execute(f"SELECT count(*) FROM {name}")     # rolled back unless kept
     assert await cur.fetchone() == (1 if kept else 0,)

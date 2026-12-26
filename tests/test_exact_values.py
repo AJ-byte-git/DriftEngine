@@ -5,6 +5,7 @@ A job must never report SUCCESS, and a schema change must never destroy data, wh
 was not kept exactly (session B6 follow-up).
 
   1. a column name chose a type that could not hold the value     → the value's type
+  2. only a healed INSERT was read back                           → the first one too
 
 Postgres: etl_test (localhost:5433).  Redis: DB 15 on localhost:6380.
 """
@@ -18,6 +19,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.agent import llm_agent
+from app.execution.insert_builder import build_insert
+from app.execution.verified_insert import ValueNotKeptError, execute_verified_insert
 from app.graph.nodes import ddl_node as ddl_node_mod
 from app.inspector.catalog import ColumnDefinition
 from app.inspector.drift import DriftType, classify_drift
@@ -169,3 +172,100 @@ class TestNameRulesEndToEnd:
         assert await _types(table) == {"unit_price": "double precision"}
         assert await _query(f"SELECT unit_price FROM {table} ORDER BY id DESC LIMIT 1") == [
             (1.2345678,)]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 2 — the first INSERT is read back
+# ═══════════════════════════════════════════════════════════════════════════════
+
+async def _existing(table: str, column_type: str) -> None:
+    await _query(f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, "
+                 f"ingested_at TIMESTAMPTZ DEFAULT now(), v {column_type})")
+
+
+@pytest.fixture
+def shadow(monkeypatch, table) -> None:
+    """A string for a typed column is a TYPE_CONFLICT: the LLM adds a shadow column."""
+    monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
+        return_value=f"ALTER TABLE {table} ADD COLUMN v_shadow TEXT"))
+
+
+@pytest.mark.parametrize("column_type,value", [
+    ("timestamptz", "2026-01-02T03:04:05Z"),
+    ("timestamptz", "2026-01-02T03:04:05.123456+05:30"),
+    ("timestamptz", "2026-01-02T03:04:05z"),
+    ("timestamptz", "2026-01-02 03:04:05"),
+    ("timestamptz", "2026-01-02T03:04:05"),
+    ("timestamptz", "2026-01-02"),
+    ("timestamp", "2026-01-02T03:04:05"),
+    ("timestamp", "2026-01-02T03:04:05Z"),
+    ("date", "2026-01-02"),
+    ("time", "03:04:05.5"),
+    ("text", "2026-01-02T03:04:05+05:30"),
+    ("bigint", "42"),
+    ("integer", " 42 "),
+    ("numeric(18,4)", "19.990"),
+    ("numeric(18,4)", 19.99),
+    ("numeric(18,4)", 1.2345678),           # the widening rule drops the typmod first
+    ("numeric", 0.30000000000000004),
+    ("numeric", "123456789012345678.123456789"),
+    ("double precision", "0.1"),
+    ("double precision", 1e300),
+    ("boolean", True),
+    ("boolean", "false"),
+    ("text", False),
+    ("jsonb", {"a": [1, {"b": None, "c": 1.5}], "d": True}),
+    ("jsonb", [1, "two", 3.0]),
+    ("jsonb", '{"a": 1}'),
+    ("text", {"a": 1}),
+    ("char(8)", "ab"),
+    ("char(8)", "ab "),
+    ("varchar(5)", "hello"),
+    ("uuid", "6F9619FF-8B86-D011-B42D-00C04FC964FF"),
+])
+async def test_a_value_the_column_holds_succeeds(
+    table, client, no_heal, shadow, column_type, value,
+):
+    await _existing(table, column_type)
+    body = await _send(client, table, {"v": value})
+    assert body["terminal_status"] == "SUCCESS", body["terminal_reason"]
+    assert await _query(f"SELECT count(*) FROM {table} WHERE v IS NOT NULL") == [(1,)]
+    no_heal.assert_not_awaited()
+
+
+@pytest.mark.parametrize("column_type,value", [
+    ("numeric(18,4)", "1.2345678"),
+    ("numeric(10,0)", "1.5"),
+    ("double precision", "9007199254740993"),
+    ("timestamptz", "2026-01-02T03:04:05.1234561Z"),    # PostgreSQL and Python cut alike
+    ("timestamptz", "now"),
+    ("timestamp", "2026-01-02T03:04:05+05:30"),
+    ("date", "2026-01-02T03:04:05Z"),
+    ("jsonb", '{"a": 1, "a": 2}'),
+    ("boolean", "of"),                                  # PostgreSQL reads it as off
+])
+async def test_a_value_the_column_cannot_hold_goes_to_the_dlq_without_healing(
+    table, client, no_heal, shadow, column_type, value,
+):
+    await _existing(table, column_type)
+    body = await _send(client, table, {"v": value})
+
+    assert body["terminal_status"] == "DLQ", body["terminal_reason"]
+    assert body["terminal_reason"].startswith("DLQ bypass: VALUE_NOT_KEPT")
+    assert body["terminal_reason"].endswith("column(s) exactly: v")
+    no_heal.assert_not_awaited()
+    assert await _query(f"SELECT count(*) FROM {table}") == [(0,)]
+    assert await _query(
+        "SELECT failure_reason, retry_count, raw_payload, last_attempted_sql LIKE 'INSERT%%' "
+        "FROM dlq_ingestion_failures WHERE target_table = %s", table,
+    ) == [("VALUE_NOT_KEPT", 0, {"v": value}, True)]
+
+
+async def test_a_payload_key_without_a_column_is_not_dropped(db_conn):
+    await db_conn.execute("CREATE TABLE rb_missing (id BIGSERIAL PRIMARY KEY, a text)")
+    payload = {"a": "x", "b": "lost"}
+    stmt = await build_insert("rb_missing", payload, db_conn)
+    with pytest.raises(ValueNotKeptError, match="exactly: b"):
+        await execute_verified_insert(stmt, "rb_missing", payload, db_conn)
+    cur = await db_conn.execute("SELECT count(*) FROM rb_missing")
+    assert await cur.fetchone() == (0,)

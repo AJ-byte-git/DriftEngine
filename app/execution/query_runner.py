@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import traceback as tb_module
+from decimal import Decimal
 
 from psycopg import AsyncConnection
 
@@ -81,7 +82,11 @@ async def execute_insert(
         # still write the DLQ row on this same connection.  Work done earlier in
         # the transaction is untouched.
         async with conn.transaction():
-            cur = await execute_single(conn, stmt.sql, stmt.bound_values)
+            # As float8, a value going into a numeric column is cut to 15 digits.
+            params = [
+                Decimal(repr(v)) if isinstance(v, float) else v for v in stmt.bound_values
+            ]
+            cur = await execute_single(conn, stmt.sql, params)
             row = await cur.fetchone()
 
             if row is None:

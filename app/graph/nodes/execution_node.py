@@ -17,7 +17,8 @@ Orchestration:
           (app.gateway.idempotency.ddl_dedup_store).
        c. On DDLExecutionError → set execution_error, route to healing.
   2. Re-query schema (always fresh) via insert_builder.build_insert().
-  3. Execute INSERT via query_runner.execute_insert().
+  3. Execute INSERT via verified_insert.execute_verified_insert(): the row is kept
+     only if it holds every payload value.
   4. On InsertExecutionError → set execution_error, route to healing.
   5. On success → set insert_statement, execution_error=None.
 
@@ -34,7 +35,8 @@ from app.cache.schema_cache import invalidate_schema
 from app.db.connection import get_connection
 from app.execution.ddl_runner import DDLExecutionError, run_all_ddl
 from app.execution.insert_builder import build_insert
-from app.execution.query_runner import InsertExecutionError, execute_insert
+from app.execution.query_runner import InsertExecutionError
+from app.execution.verified_insert import execute_verified_insert
 from app.gateway.idempotency import ddl_dedup_store
 from app.graph.state import GraphState
 
@@ -140,7 +142,9 @@ async def execution_node(state: GraphState) -> GraphState:
 
         # ── Step 3: Execute INSERT ─────────────────────────────────────────────
         try:
-            inserted_id = await execute_insert(insert_stmt, conn)
+            inserted_id = await execute_verified_insert(
+                insert_stmt, target_table, payload, conn
+            )
             logger.info(
                 "execution_node: INSERT success — table=%s id=%s",
                 target_table, inserted_id,
