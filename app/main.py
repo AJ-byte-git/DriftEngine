@@ -110,6 +110,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+from app.routers.dashboard import router as dashboard_router  # noqa: E402
+from app.routers.jobs_api import JobStatus, router as jobs_router  # noqa: E402
+from app.routers.read_api import (  # noqa: E402
+    DATA_SOURCE_HEADER,
+    REPLICA_LAG_HEADER,
+    router as read_router,
+)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:9999"],
@@ -117,13 +125,14 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["*"],
     # Gateway response headers the dashboard's JS must be able to read cross-origin.
-    expose_headers=["Retry-After", "Idempotent-Replayed"],
+    expose_headers=[
+        "Retry-After", "Idempotent-Replayed", DATA_SOURCE_HEADER, REPLICA_LAG_HEADER,
+    ],
 )
 
-from app.routers.dashboard import router as dashboard_router  # noqa: E402
-from app.routers.jobs_api import JobStatus, router as jobs_router  # noqa: E402
 app.include_router(dashboard_router, prefix="/dashboard", tags=["dashboard"])
 app.include_router(jobs_router, tags=["jobs"])
+app.include_router(read_router, tags=["read"])
 
 
 # ── Request / Response models ─────────────────────────────────────────────────

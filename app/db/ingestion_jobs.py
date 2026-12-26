@@ -14,6 +14,7 @@ import math
 from datetime import datetime
 from typing import Any
 
+from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 from app.db.connection import get_connection, get_replica_connection
@@ -156,3 +157,31 @@ async def fetch(job_id: str, *, primary: bool = False) -> dict | None:
                 f"SELECT {_COLUMNS} FROM ingestion_jobs WHERE id = %s", (job_id,)
             )
             return await cur.fetchone()
+
+
+async def list_page(
+    conn: AsyncConnection,
+    *,
+    status: str | None,
+    target_table: str | None,
+    limit: int,
+    offset: int,
+) -> tuple[list[dict], int]:
+    """One page of jobs, newest first, and how many jobs match the filters."""
+    filters = {
+        column: value
+        for column, value in (("status", status), ("target_table", target_table))
+        if value is not None
+    }
+    # Only the column names above reach the SQL text; the values are bound.
+    where = " WHERE " + " AND ".join(f"{c} = %s" for c in filters) if filters else ""
+    params = list(filters.values())
+    cur = await conn.execute(f"SELECT count(*) FROM ingestion_jobs{where}", params)
+    total = (await cur.fetchone())[0]
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            f"SELECT {_COLUMNS} FROM ingestion_jobs{where} "
+            "ORDER BY enqueued_at DESC, id DESC LIMIT %s OFFSET %s",
+            [*params, limit, offset],
+        )
+        return await cur.fetchall(), total

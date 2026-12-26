@@ -51,7 +51,8 @@ class JobResponse(BaseModel):
     started_at: str | None              # of the latest attempt
     completed_at: str | None
     worker_id: str | None
-    attempt: int | None                 # 1-3; above 1 after DB_UNAVAILABLE
+    attempt: int | None                 # from 1; above 1 after DB_UNAVAILABLE
+    max_attempts: int                   # CRASHED once this many attempts failed
     current_node: str | None            # only while RUNNING
     nodes: list[JobNode]                # in execution order
     result: dict[str, Any] | None       # same body as /ingest/sync, once finished
