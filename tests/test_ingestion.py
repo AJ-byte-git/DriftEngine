@@ -195,12 +195,12 @@ class TestSchemaNormalizer:
 
     def test_table_and_top_level_keys_are_lower_cased(self):
         value = {"innerKey": 1, "innerkey": 2, "not an identifier": [{"Deep": 1}]}
-        n = _np("Orders", {"userName": value, "ID": 1})
+        n = _np("Orders", {"userName": value, "QTY": 1})
         got = schema_normalizer.validate(n)
         assert got.target_table == "orders"
-        assert got.payload == {"username": value, "id": 1}
+        assert got.payload == {"username": value, "qty": 1}
         assert got.payload["username"] is value          # nested keys are data
-        assert list(n.payload) == ["userName", "ID"]     # the input is not modified
+        assert list(n.payload) == ["userName", "QTY"]    # the input is not modified
 
     @pytest.mark.parametrize("key", [
         "", " ", "1a", "a b", "a-b", "a.b", "a\n", "\n", "a\x00", "ünï", "K\u212a", 'q"t', "$1", "a;",

@@ -12,9 +12,12 @@ Postgres: etl_test (localhost:5433).  Redis: DB 15 on localhost:6380.
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.cache import get_redis
+from app.graph.nodes import ddl_node as ddl_node_mod
 
 from tests.test_connectivity_guard import live_primary  # noqa: F401 — fixture
 from tests.test_ingest_hardening import ROUTES, _exists, _query
@@ -53,7 +56,9 @@ class TestManagedColumnKeys:
     async def test_rejected_even_when_null(self, table, client, spy):
         await _assert_rejected(client, spy, "/ingest", table, {"note": "x", "id": None})
 
-    async def test_names_that_only_contain_them_are_stored(self, table, client):
+    async def test_names_that_only_contain_them_are_stored(self, table, client, monkeypatch):
+        monkeypatch.setattr(ddl_node_mod, "generate_nested_ddl",
+                            AsyncMock(return_value=f"ALTER TABLE {table} ADD COLUMN meta JSONB"))
         payload = {"order_id": 7, "identity": "a", "ingested_at_source": "b", "meta": {"id": 1}}
         r = await client.post("/ingest/sync", json={"table": table, "payload": payload})
         assert r.json()["terminal_status"] == "SUCCESS", r.json()["terminal_reason"]
