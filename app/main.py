@@ -217,7 +217,8 @@ _GATEWAY_RESPONSES: dict[int | str, dict[str, Any]] = {
         "model": ErrorResponse,
         "description": (
             "Missing or invalid `table`, `payload` (must be a non-empty object) or top-level "
-            "payload key; two keys that differ only in case; a key named `id` or "
+            "payload key; a key that appears twice in one JSON object, at any depth; two "
+            "keys that differ only in case; a key named `id` or "
             "`ingested_at`; a table name or key that is a PostgreSQL reserved word; `table` "
             "is a system table; or the `X-Idempotency-Key` was already used with a different "
             "request."
@@ -250,7 +251,8 @@ _GATEWAY_DESCRIPTION = (
     "`[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`).  "
     "PostgreSQL reserved words (`order`, `user`, `left`, ...) are rejected, and so are the "
     "keys `id` and `ingested_at`, which DriftEngine fills itself.  "
-    "Keys inside nested objects are stored as sent.\n\n"
+    "Keys inside nested objects are stored as sent.  "
+    "A key that appears twice in one object, at any depth, is rejected.\n\n"
     "**Headers**\n"
     "- `X-Source-ID` — identifies the sending source (rate limiting, adapter choice). "
     "Falls back to `source_id` in the body, then `default`.\n"

@@ -24,10 +24,26 @@ from app.ingestion.models import NormalizedPayload
 DEFAULT_SOURCE_ID = "default"
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """One JSON object.  ``json`` would keep the last of two equal keys and drop the rest."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        seen: set[str] = set()
+        key = next(k for k, _ in pairs if k in seen or seen.add(k))
+        shown = repr(key if len(key) <= 80 else key[:80] + "…")
+        raise PayloadValidationError(
+            f"Duplicate key {shown} in the JSON body: only one of its values would be kept."
+        )
+    return obj
+
+
 def parse_json_body(raw_body: bytes) -> Any:
-    """``json.loads`` with the ingestion layer's error type (HTTP 400)."""
+    """``json.loads`` with the ingestion layer's error types.
+
+    Invalid JSON is 400.  A key that appears twice in one object, at any depth, is 422.
+    """
     try:
-        return json.loads(raw_body)
+        return json.loads(raw_body, object_pairs_hook=_unique_keys)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise MalformedBodyError(f"Request body is not valid JSON: {exc}") from exc
 

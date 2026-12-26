@@ -7,6 +7,7 @@ was not kept exactly (session B6 follow-up).
   1. a column name chose a type that could not hold the value     → the value's type
   2. only a healed INSERT was read back                           → the first one too
   3. LLM DDL could narrow a column that has data                  → PENDING_REVIEW
+  4. of two equal keys in the JSON body the last one won          → 422
 
 Postgres: etl_test (localhost:5433).  Redis: DB 15 on localhost:6380.
 """
@@ -21,6 +22,7 @@ import psycopg
 import pytest
 
 from app.agent import llm_agent
+from app.cache import get_redis
 from app.agent.rule_engine import DDLProposal
 from app.execution.ddl_runner import DDLExecutionError, run_ddl
 from app.execution.insert_builder import build_insert
@@ -32,10 +34,12 @@ from app.semantic.naming_conventions import apply_layer1
 from app.validation.type_change import lossy_type_change
 
 from tests.test_connectivity_guard import _PLAIN_DSN, live_primary  # noqa: F401 — fixture
-from tests.test_ingest_hardening import _query
+from tests.test_ingest_hardening import ROUTES, _exists, _query
 from tests.test_ingest_route import (  # noqa: F401 — fixtures
+    _assert_detail_only,
     client,
     fake_embeddings,
+    spy,
     table,
     workers,
 )
@@ -390,3 +394,40 @@ async def test_the_rule_engine_still_widens_and_keeps_the_rows(table, client, no
     assert await _types(table) == {"a": "bigint", "b": "double precision", "c": "text"}
     assert await _query(f"SELECT a, b, c FROM {table} ORDER BY id") == [
         (7, 1.5, "abc"), (2**40, 0.1, "longer")]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 4 — duplicate keys
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@ROUTES
+@pytest.mark.parametrize("body,key", [
+    ('{"table": "@", "payload": {"amount": 1, "amount": 2}}', "amount"),
+    ('{"table": "@", "payload": {"amount": 1, "amount": 1}}', "amount"),
+    ('{"table": "@", "payload": {"amount": null, "amoun\\u0074": 2}}', "amount"),
+    ('{"table": "@", "payload": {"meta": {"a": [{"deep": 1, "deep": 2}]}}}', "deep"),
+    ('{"table": "other", "table": "@", "payload": {"a": 1}}', "table"),
+    ('{"table": "@", "payload": {"a": 1}, "payload": {"a": 2}}', "payload"),
+    ('{"table": "@", "source_id": "a", "source_id": "b", "payload": {"a": 1}}', "source_id"),
+    ('{"table": "@", "payload": {"\\ud800": 1, "\\ud800": 2}}', "\\ud800"),
+])
+@pytest.mark.parametrize("headers", [{}, {"X-Source-ID": "crm"}])
+async def test_a_duplicate_key_is_422_and_nothing_runs(
+    table, client, spy, route, body, key, headers,
+):
+    r = await client.post(
+        route, content=body.replace("@", table),
+        headers={"Content-Type": "application/json", **headers})
+    detail = _assert_detail_only(r, 422)["detail"]
+    assert f"Duplicate key '{key}'" in detail
+    assert spy.calls == 0
+    assert await get_redis().keys("job:*") == []
+    assert not await _exists(table)
+
+
+async def test_equal_keys_in_different_objects_are_fine(table, client, no_heal, monkeypatch):
+    monkeypatch.setattr(ddl_node_mod, "generate_nested_ddl", AsyncMock(
+        return_value=f"ALTER TABLE {table} ADD COLUMN items JSONB"))
+    body = await _send(client, table, {"items": [{"a": 1, "A": 2}, {"a": 3}]})
+    assert body["terminal_status"] == "SUCCESS", body["terminal_reason"]
+    assert await _query(f"SELECT items FROM {table}") == [([{"a": 1, "A": 2}, {"a": 3}],)]
