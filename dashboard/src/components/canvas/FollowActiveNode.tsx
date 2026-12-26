@@ -1,10 +1,10 @@
-import { useReactFlow, useStoreApi } from '@xyflow/react'
-import { useEffect, useRef } from 'react'
+import { useReactFlow, useStore, useStoreApi } from '@xyflow/react'
+import { useEffect, useRef, useState } from 'react'
 import { PIPELINE_NODES } from '../../data/pipeline-layout'
 import { DETAIL_PANEL_WIDTH } from './DetailPanel'
 
 interface FollowActiveNodeProps {
-  nodeId: string | null // the current step's node
+  nodeId: string | null // the current step's node, or the tracked job's
   request: number // changes on every Play and Step press
   panelOpen: boolean
 }
@@ -15,9 +15,9 @@ const MARGIN = 8
 const MINIMAP = { width: 315, height: 105 }
 
 /**
- * Pans (never zooms) so that the simulation's node is visible. It only acts when
- * the step changes or Play / Step is pressed, so the user can pan freely while
- * paused. Renders nothing; must be a child of <ReactFlow>.
+ * Pans (never zooms) so that the simulation's or the tracked job's node is visible.
+ * It only acts when that node changes or Play / Step is pressed, so the user can
+ * pan freely in between. Renders nothing; must be a child of <ReactFlow>.
  */
 export default function FollowActiveNode({ nodeId, request, panelOpen }: FollowActiveNodeProps): null {
   const { setViewport } = useReactFlow()
@@ -26,7 +26,14 @@ export default function FollowActiveNode({ nodeId, request, panelOpen }: FollowA
   const panelOpenRef = useRef(panelOpen)
   panelOpenRef.current = panelOpen
 
+  // A job can already be there when the page opens (/pipeline?job=…). Wait for the
+  // initial fitView, which would undo the pan; later "Fit all" presses do not count.
+  const fitted = useStore((s) => s.width > 0 && !s.fitViewQueued)
+  const [ready, setReady] = useState(false)
+  if (fitted && !ready) setReady(true)
+
   useEffect(() => {
+    if (!ready) return
     const node = PIPELINE_NODES.find((n) => n.id === nodeId)
     if (!node) return
     const { width, height, transform } = store.getState()
@@ -55,7 +62,7 @@ export default function FollowActiveNode({ nodeId, request, panelOpen }: FollowA
       },
       { duration: still ? 0 : PAN_MS },
     )
-  }, [nodeId, request, setViewport, store])
+  }, [ready, nodeId, request, setViewport, store])
 
   return null
 }

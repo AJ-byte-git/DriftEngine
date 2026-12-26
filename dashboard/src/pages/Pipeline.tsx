@@ -2,6 +2,7 @@ import { MiniMap, ReactFlow, ReactFlowProvider } from '@xyflow/react'
 import type { Edge, EdgeTypes, Node, NodeTypes } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useReducer } from 'react'
 import type { JSX } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import AgentNode from '../components/canvas/AgentNode'
 import ControlsBar from '../components/canvas/ControlsBar'
 import DetailPanel from '../components/canvas/DetailPanel'
@@ -13,6 +14,8 @@ import SourceNode from '../components/canvas/SourceNode'
 import WorkerNode from '../components/canvas/WorkerNode'
 import { PIPELINE_EDGES, PIPELINE_NODES } from '../data/pipeline-layout'
 import { SCENARIO_OUTCOMES, SCENARIO_STEPS } from '../data/pipeline-scenarios'
+import { deriveJobView, describeJob } from '../data/pipeline-tracking'
+import { isFinished, useJobPolling } from '../hooks/useJobPolling'
 import type { CanvasNodeData, FlowEdgeData, NodeVisualState, PlaybackStatus, Scenario } from '../types'
 
 // The canvas opens on the graph section (connectivity_guard … memory) so the
@@ -24,7 +27,8 @@ const INITIAL_FIT_VIEW_OPTIONS = {
 const MINIMAP_STYLE = { background: 'var(--c-bg-surface)', width: 300, height: 90 }
 
 // ── State ───────────────────────────────────────────────────────────────────
-// The job fields are unused until Phase 5.
+// Simulation, selection and panel. A tracked job is not in here: its id is in the
+// URL (?job=) and the canvas is derived from the latest response.
 
 interface PipelineState {
   selectedNodeId: string | null
@@ -36,10 +40,8 @@ interface PipelineState {
   activeEdgeIds: string[]
   visitedNodeIds: string[]
   detailPanelNodeId: string | null // opened by clicking a node
-  panelFollowsStep: boolean // opened by Play / Step; wins over detailPanelNodeId
+  panelFollowsStep: boolean // opened by Play / Step / tracking; wins over detailPanelNodeId
   followRequest: number // bumped by Play / Step, so the camera checks again
-  trackedJobId: string | null
-  jobPollingActive: boolean
   selectedScenario: Scenario
 }
 
@@ -56,6 +58,7 @@ type PipelineAction =
   | { type: 'STEP' }
   | { type: 'TICK' }
   | { type: 'SET_SPEED'; speedMs: number }
+  | { type: 'TRACK' }
 
 const INITIAL_STATE: PipelineState = {
   selectedNodeId: null,
@@ -69,8 +72,6 @@ const INITIAL_STATE: PipelineState = {
   detailPanelNodeId: null,
   panelFollowsStep: false,
   followRequest: 0,
-  trackedJobId: null,
-  jobPollingActive: false,
   selectedScenario: 'flat_json',
 }
 
@@ -113,7 +114,7 @@ function advance(state: PipelineState): PipelineState {
   }
 }
 
-/** Play and Step take over the panel; a selection would hide the running edges. */
+/** Play, Step and tracking take over the panel; a selection would hide the running edges. */
 function takeOver(state: PipelineState): PipelineState {
   return {
     ...state,
@@ -165,10 +166,12 @@ function pipelineReducer(state: PipelineState, action: PipelineAction): Pipeline
       return toReady(state)
     case 'SET_SPEED':
       return { ...state, animationSpeedMs: action.speedMs }
+    case 'TRACK':
+      return takeOver(toReady(state))
   }
 }
 
-/** Pipeline canvas: navigation, selection and simulated runs. No API calls. */
+/** Pipeline canvas: navigation, selection, simulated runs and live job tracking. */
 export default function Pipeline(): JSX.Element {
   const [state, dispatch] = useReducer(pipelineReducer, INITIAL_STATE)
 
@@ -187,8 +190,27 @@ export default function Pipeline(): JSX.Element {
   const { playbackStatus, currentStep, animationSpeedMs } = state
   const steps = SCENARIO_STEPS[state.selectedScenario]
   const step = currentStep >= 0 ? steps[currentStep] : null
-  const stepNodeId = step?.activeNodeIds[0] ?? null
-  const panelNodeId = state.panelFollowsStep ? stepNodeId : state.detailPanelNodeId
+
+  const [searchParams, setSearchParams] = useSearchParams()
+  const jobId = searchParams.get('job')?.trim() || null
+  const { job, error: jobError, refetch: refetchJob } = useJobPolling(jobId)
+  // An unknown job leaves the page as if nothing was tracked, plus the message.
+  const tracking = jobId !== null && jobError?.kind !== 'not_found'
+  const jobView = useMemo(() => (tracking && job ? deriveJobView(job) : null), [tracking, job])
+  const finishedJob = job && isFinished(job) ? job : null
+
+  const followedNodeId = tracking ? (jobView?.focusNodeId ?? null) : (step?.activeNodeIds[0] ?? null)
+  const panelNodeId = state.panelFollowsStep ? followedNodeId : state.detailPanelNodeId
+
+  // Tracking starts from, and stopping returns to, an idle canvas.
+  useEffect(() => {
+    dispatch({ type: tracking ? 'TRACK' : 'RESET' })
+  }, [tracking, jobId])
+
+  const trackJob = (id: string): void => {
+    if (id === jobId) refetchJob()
+    else setSearchParams({ job: id })
+  }
 
   useEffect(() => {
     if (playbackStatus !== 'playing') return
@@ -200,6 +222,7 @@ export default function Pipeline(): JSX.Element {
   const nodes = useMemo<Node<CanvasNodeData>[]>(() => {
     const outcome = playbackStatus === 'complete' ? SCENARIO_OUTCOMES[state.selectedScenario] : {}
     const visualState = (id: string): NodeVisualState => {
+      if (tracking) return jobView?.nodeStates.get(id) ?? 'idle'
       if (id === outcome.successNodeId) return 'success'
       if (id === outcome.errorNodeId) return 'error'
       if (state.activeNodeIds.includes(id)) return 'active'
@@ -209,30 +232,38 @@ export default function Pipeline(): JSX.Element {
       const visual = visualState(n.id)
       const selected = n.id === state.selectedNodeId
       if (visual === 'idle' && !selected) return n
-      return { ...n, data: { ...n.data, visualState: visual, selected } }
+      const badge =
+        n.id === 'healing' && jobView && jobView.healingCount > 0
+          ? `×${jobView.healingCount}`
+          : undefined
+      return { ...n, data: { ...n.data, visualState: visual, selected, badge } }
     })
   }, [
+    tracking,
+    jobView,
     playbackStatus,
     state.selectedScenario,
     state.activeNodeIds,
     state.visitedNodeIds,
     state.selectedNodeId,
   ])
-  const edges = useMemo<Edge<FlowEdgeData>[]>(
-    () =>
-      PIPELINE_EDGES.map((e) => {
-        const selected = e.id === state.selectedEdgeId
-        const active = state.activeEdgeIds.includes(e.id)
-        if (!selected && !active) return e
-        const paused = playbackStatus === 'paused'
-        return {
-          ...e,
-          selected,
-          ...(active && e.data ? { data: { ...e.data, active, paused } } : {}),
-        }
-      }),
-    [playbackStatus, state.activeEdgeIds, state.selectedEdgeId],
-  )
+  const edges = useMemo<Edge<FlowEdgeData>[]>(() => {
+    const activeEdgeIds = tracking ? (jobView?.activeEdgeIds ?? []) : state.activeEdgeIds
+    const paused = !tracking && playbackStatus === 'paused'
+    return PIPELINE_EDGES.map((e) => {
+      const selected = e.id === state.selectedEdgeId
+      const active = activeEdgeIds.includes(e.id)
+      if (!selected && !active) return e
+      return {
+        ...e,
+        selected,
+        ...(active && e.data ? { data: { ...e.data, active, paused } } : {}),
+      }
+    })
+  }, [tracking, jobView, playbackStatus, state.activeEdgeIds, state.selectedEdgeId])
+
+  let trackingText: string | null = null
+  if (tracking) trackingText = job && jobView ? describeJob(job, jobView) : 'Loading job…'
 
   const clearSelection = useCallback((): void => {
     dispatch({ type: 'DESELECT' })
@@ -254,9 +285,27 @@ export default function Pipeline(): JSX.Element {
         <PipelineHeader
           scenario={state.selectedScenario}
           onScenarioChange={(scenario) => dispatch({ type: 'SET_SCENARIO', scenario })}
+          jobId={jobId}
+          tracking={tracking}
+          finishedJob={finishedJob}
+          onTrack={trackJob}
+          onStopTracking={() => setSearchParams({}, { replace: true })}
         />
 
         <div className="relative min-h-0 flex-1 overflow-hidden">
+          {jobError ? (
+            <p
+              role="alert"
+              className={`absolute left-1/2 top-3 z-20 max-w-[60%] -translate-x-1/2 break-words rounded-md border bg-[var(--c-bg-surface)] px-3 py-2 text-sm ${
+                jobError.kind === 'not_found'
+                  ? 'border-red-800 text-red-300'
+                  : 'border-amber-700 text-amber-300'
+              }`}
+            >
+              {jobError.message}
+              {jobError.kind === 'unavailable' ? ' Retrying…' : ''}
+            </p>
+          ) : null}
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -286,7 +335,7 @@ export default function Pipeline(): JSX.Element {
               maskColor="color-mix(in srgb, var(--c-bg-base) 70%, transparent)"
             />
             <FollowActiveNode
-              nodeId={stepNodeId}
+              nodeId={followedNodeId}
               request={state.followRequest}
               panelOpen={panelNodeId !== null}
             />
@@ -295,6 +344,7 @@ export default function Pipeline(): JSX.Element {
             nodeId={panelNodeId}
             step={step}
             stepNumber={currentStep}
+            endedJob={jobView && panelNodeId === jobView.focusNodeId ? finishedJob : null}
             onClose={clearSelection}
           />
         </div>
@@ -305,6 +355,7 @@ export default function Pipeline(): JSX.Element {
           lastStep={steps.length - 1}
           stepLabel={step?.label ?? null}
           speedMs={animationSpeedMs}
+          trackingText={trackingText}
           onPlay={() => dispatch({ type: 'PLAY' })}
           onPause={() => dispatch({ type: 'PAUSE' })}
           onStep={() => dispatch({ type: 'STEP' })}

@@ -9,6 +9,8 @@ interface ControlsBarProps {
   lastStep: number
   stepLabel: string | null
   speedMs: number
+  /** Set while a job is tracked: replaces the step text and disables the playback. */
+  trackingText: string | null
   onPlay: () => void
   onPause: () => void
   onStep: () => void
@@ -30,6 +32,7 @@ export default function ControlsBar({
   lastStep,
   stepLabel,
   speedMs,
+  trackingText,
   onPlay,
   onPause,
   onStep,
@@ -37,6 +40,7 @@ export default function ControlsBar({
   onSpeedChange,
 }: ControlsBarProps): JSX.Element {
   const { fitView, zoomIn, zoomOut } = useReactFlow()
+  const tracking = trackingText !== null
   const playing = playbackStatus === 'playing'
   const complete = playbackStatus === 'complete'
   const PlayPauseIcon = playing ? Pause : Play
@@ -49,7 +53,7 @@ export default function ControlsBar({
           type="button"
           className={BUTTON}
           onClick={onReset}
-          disabled={playbackStatus === 'idle'}
+          disabled={tracking || playbackStatus === 'idle'}
           aria-label="Reset"
           title="Reset"
         >
@@ -59,6 +63,7 @@ export default function ControlsBar({
           type="button"
           className={BUTTON}
           onClick={playing ? onPause : onPlay}
+          disabled={tracking}
           aria-label={playPauseLabel}
           title={playPauseLabel}
         >
@@ -68,7 +73,7 @@ export default function ControlsBar({
           type="button"
           className={BUTTON}
           onClick={onStep}
-          disabled={playing || complete}
+          disabled={tracking || playing || complete}
           aria-label="Step"
           title="Step"
         >
@@ -81,16 +86,22 @@ export default function ControlsBar({
             max={4000}
             step={100}
             value={speedMs}
+            disabled={tracking}
             onChange={(event) => onSpeedChange(Number(event.target.value))}
             aria-label="Time per step"
-            className="w-28 accent-[var(--c-accent-hover)]"
+            className="w-28 accent-[var(--c-accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
           />
           <span className="w-14 tabular-nums">{(speedMs / 1000).toFixed(1)} s/step</span>
         </label>
       </div>
 
-      <div className="min-w-0 truncate text-sm text-[var(--c-text-secondary)]">
-        {stepLabel === null ? (
+      <div
+        role={tracking ? 'status' : undefined}
+        className="min-w-0 truncate text-sm text-[var(--c-text-secondary)]"
+      >
+        {tracking ? (
+          trackingText
+        ) : stepLabel === null ? (
           'Ready'
         ) : (
           <>

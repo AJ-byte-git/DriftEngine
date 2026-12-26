@@ -3,7 +3,8 @@ import { useState } from 'react'
 import type { JSX } from 'react'
 import { NODE_DETAILS } from '../../data/pipeline-details'
 import { LAYER_LABELS, PIPELINE_NODES } from '../../data/pipeline-layout'
-import type { BuildStatus, ScenarioStep } from '../../types'
+import type { BuildStatus, JobRecord, ScenarioStep } from '../../types'
+import JobStatusBadge from '../JobStatusBadge'
 import { resolveCanvasIcon } from './icons'
 
 /** The panel is `w-80`; the camera keeps the active node out from under it. */
@@ -14,6 +15,8 @@ interface DetailPanelProps {
   /** The simulation step being shown, or null outside a simulation. */
   step: ScenarioStep | null
   stepNumber: number
+  /** The finished job, when this is the node it ended at. */
+  endedJob: JobRecord | null
   onClose: () => void
 }
 
@@ -32,12 +35,13 @@ const BADGE = 'rounded border px-2 text-xs'
 /**
  * Node information, sliding in over the right edge of the canvas (it does not
  * push the canvas). Hidden while `nodeId` is null. During a simulation it also
- * shows the current step's note.
+ * shows the current step's note, and on a tracked job's last node the outcome.
  */
 export default function DetailPanel({
   nodeId,
   step,
   stepNumber,
+  endedJob,
   onClose,
 }: DetailPanelProps): JSX.Element {
   // Keep showing the last node while the panel slides out.
@@ -93,6 +97,22 @@ export default function DetailPanel({
                 Step {stepNumber} · {step.label}
               </h3>
               <p className="mt-2 break-words text-sm text-[var(--c-text-primary)]">{step.detailNote}</p>
+            </section>
+          ) : null}
+
+          {endedJob ? (
+            <section
+              aria-live="polite"
+              className="rounded-md border border-[var(--c-border)] bg-[var(--c-bg-elevated)] p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className={HEADING}>Job ended here</h3>
+                <JobStatusBadge job={endedJob} />
+              </div>
+              <p className="mt-2 break-words text-sm text-[var(--c-text-primary)]">
+                {endedJob.terminal_reason ??
+                  (endedJob.status === 'SUCCESS' ? 'Finished successfully.' : 'No reason given.')}
+              </p>
             </section>
           ) : null}
 
