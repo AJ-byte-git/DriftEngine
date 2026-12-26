@@ -17,7 +17,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.cache import get_redis
+from app.db.identifiers import RESERVED_WORDS
 from app.graph.nodes import ddl_node as ddl_node_mod
+from app.ingestion import schema_normalizer
+from app.ingestion.errors import PayloadValidationError
+from app.ingestion.models import NormalizedPayload
 
 from tests.test_connectivity_guard import live_primary  # noqa: F401 — fixture
 from tests.test_ingest_hardening import ROUTES, _exists, _query
@@ -65,3 +69,57 @@ class TestManagedColumnKeys:
         assert await _query(
             f"SELECT order_id, identity, ingested_at_source, meta->>'id' FROM {table}"
         ) == [(7, "a", "b", "1")]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 2 — reserved words
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _normalize(table: str, payload: dict) -> NormalizedPayload:
+    return schema_normalizer.validate(
+        NormalizedPayload(source_id="default", target_table=table, payload=payload))
+
+
+class TestReservedWords:
+
+    @ROUTES
+    @pytest.mark.parametrize("key", ["order", "User", "SELECT", "left"])
+    async def test_key_is_422_and_named(self, table, client, spy, route, key):
+        detail = await _assert_rejected(client, spy, route, table, {"note": "x", key: "y"})
+        assert repr(key) in detail and "reserved word" in detail
+        assert not await _exists(table)
+
+    @ROUTES
+    @pytest.mark.parametrize("name", ["order", "User", "left"])
+    async def test_table_is_422_not_500(self, client, spy, route, name):
+        detail = await _assert_rejected(client, spy, route, name, {"note": "x"})
+        assert repr(name) in detail and "reserved word" in detail
+
+    async def test_list_is_exactly_what_postgres_refuses(self):
+        """The server's own catalogue, so a PostgreSQL upgrade that adds a word is noticed."""
+        rows = await _query("SELECT word FROM pg_get_keywords() WHERE catcode IN ('R', 'T')")
+        assert RESERVED_WORDS == {word for (word,) in rows}
+
+    async def test_every_word_is_refused_by_postgres_and_by_the_gateway(self):
+        import psycopg  # noqa: PLC0415
+
+        from tests.test_connectivity_guard import _PLAIN_DSN  # noqa: PLC0415
+
+        async with await psycopg.AsyncConnection.connect(_PLAIN_DSN, autocommit=True) as conn:
+            for word in sorted(RESERVED_WORDS):
+                # A syntax error, except "(like text)", which reads as a LIKE clause.
+                with pytest.raises((psycopg.errors.SyntaxError, psycopg.errors.UndefinedTable)):
+                    async with conn.transaction(force_rollback=True):
+                        await conn.execute(f"CREATE TEMP TABLE t (id int, {word} text)")
+                for table_name, payload in ((word, {"a": 1}), ("t", {word: 1})):
+                    with pytest.raises(PayloadValidationError):
+                        _normalize(table_name, payload)
+
+    async def test_non_reserved_keywords_work_end_to_end(self, table, client):
+        # "unreserved" and "column name" keywords: usable, so they must not be rejected.
+        payload = {"name": "a", "value": "b", "position": 1, "timestamp": "c", "users": "d"}
+        r = await client.post("/ingest/sync", json={"table": table, "payload": payload})
+        assert r.json()["terminal_status"] == "SUCCESS", r.json()["terminal_reason"]
+        assert await _query(
+            f"SELECT name, value, position, timestamp, users FROM {table}"
+        ) == [("a", "b", 1, "c", "d")]

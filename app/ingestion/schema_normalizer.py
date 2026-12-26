@@ -5,9 +5,9 @@ Validates and normalizes an adapter's output before it enters the gateway layer
 (plan.md § Layer 1).  Every adapter goes through the same checks:
 
 - ``target_table``: a safe SQL identifier (``[A-Za-z_][A-Za-z0-9_]{0,62}``) that is not
-  one of DriftEngine's own tables or a PostgreSQL ``pg_*`` name.
+  one of DriftEngine's own tables, a PostgreSQL ``pg_*`` name or a reserved word.
 - ``payload``: a non-empty ``dict`` whose top-level keys are safe SQL identifiers, stay
-  distinct after lower-casing, and are not ``id`` or ``ingested_at``.
+  distinct after lower-casing, and are not ``id``, ``ingested_at`` or a reserved word.
 
 The table name and the top-level keys come back **lower-cased**, because they become
 unquoted SQL identifiers and PostgreSQL folds those.  Everything after this point (rate
@@ -25,6 +25,7 @@ from typing import Any
 from app.db.identifiers import (
     IDENTIFIER_RULE,
     MANAGED_COLUMNS,
+    RESERVED_WORDS,
     is_reserved_table,
     is_safe_identifier,
 )
@@ -51,6 +52,10 @@ def _normalize_table(table: Any) -> str:
         raise PayloadValidationError(
             f"Table {_shown(table)} is a system table and cannot be an ingest target."
         )
+    if table.lower() in RESERVED_WORDS:
+        raise PayloadValidationError(
+            f"Table name {_shown(table)} is a reserved word in PostgreSQL. Use another name."
+        )
     return table.lower()
 
 
@@ -68,6 +73,11 @@ def _normalize_keys(payload: dict[Any, Any]) -> dict[str, Any]:
             raise PayloadValidationError(
                 f"Payload key {_shown(key)} cannot be ingested: DriftEngine sets the column "
                 f"{column!r} itself, so your value would be lost. Rename the key."
+            )
+        if column in RESERVED_WORDS:
+            raise PayloadValidationError(
+                f"Payload key {_shown(key)} is a reserved word in PostgreSQL and cannot be a "
+                "column name. Rename the key."
             )
         if column in normalized:
             raise PayloadValidationError(

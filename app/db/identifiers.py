@@ -29,6 +29,11 @@ _SAFE = re.compile(IDENTIFIER_RULE)
 # Columns that every bootstrapped table has and that DriftEngine fills itself.
 MANAGED_COLUMNS = frozenset({"id", "ingested_at"})
 
+# Words PostgreSQL refuses as an unquoted table or column name, from its own grammar:
+# the "reserved" and "reserved (can be function or type)" categories.  Words of the
+# other two categories ("name", "value", "position", ...) work.
+RESERVED_WORDS = frozenset(keywords.RESERVED_KEYWORDS | keywords.TYPE_FUNC_NAME_KEYWORDS)
+
 
 def is_safe_identifier(name: object) -> bool:
     return isinstance(name, str) and _SAFE.fullmatch(name) is not None
