@@ -581,7 +581,7 @@ sleep 10
 
 ### Sub-phase B1 — Type Widening on Pre-Existing Tables (Payloads 16–19)
 
-### Payload 16 — tenants, website_url widening (TYPE_WIDENING)
+### Payload 16 — tenants, website_url that fits (NO_DRIFT)
 
 ```bash
 curl -s -X POST http://localhost:8000/ingest/sync \
@@ -603,7 +603,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `SUCCESS`. `TYPE_WIDENING` on `website_url VARCHAR(100)` → `TEXT`. Rule-based. No LLM.
+**Expected:** `SUCCESS`. `NO_DRIFT`: the URL has 82 characters and fits `website_url VARCHAR(100)`. A column is widened only when it cannot hold the value; payload 35 does that.
 
 **Verify:**
 ```bash
@@ -642,7 +642,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ---
 
-### Payload 18 — users, email widening (TYPE_WIDENING)
+### Payload 18 — users, email that fits (NO_DRIFT)
 
 ```bash
 curl -s -X POST http://localhost:8000/ingest/sync \
@@ -663,9 +663,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `SUCCESS`. `TYPE_WIDENING` on `email VARCHAR(120)` → `TEXT`. Rule-based. No LLM. Email value is 87 characters — longer than 120 would be flagged, but the widening is triggered by type inference detecting the column is too narrow for the incoming TEXT value.
-
-**Note:** If the system does not widen VARCHAR(120) because the value fits — record this as a soft finding. The widening should be triggered by type incompatibility detection, not value length at INSERT time.
+**Expected:** `SUCCESS`. `NO_DRIFT`: the address fits `email VARCHAR(120)`, so the column is not widened.
 
 ---
 
@@ -702,18 +700,18 @@ docker compose exec -T db psql -U postgres -d etl_db \
   -c "SELECT column_name, data_type FROM information_schema.columns
       WHERE table_name = 'tenants' AND column_name IN ('website_url','employee_count')
       ORDER BY column_name;"
-# Expected: employee_count = bigint, website_url = text
+# Expected: employee_count = bigint, website_url = character varying (payload 35 widens it)
 
 docker compose exec -T db psql -U postgres -d etl_db \
   -c "SELECT column_name, data_type FROM information_schema.columns
       WHERE table_name = 'users' AND column_name IN ('email','login_count')
       ORDER BY column_name;"
-# Expected: email = text, login_count = bigint
+# Expected: email = character varying, login_count = bigint
 
 docker compose exec -T db psql -U postgres -d etl_db \
   -c "SELECT drift_type, llm_generated FROM schema_migration_log
       WHERE drift_type = 'TYPE_WIDENING';"
-# Expected: 4 rows, all llm_generated = f
+# Expected: 2 rows, all llm_generated = f
 ```
 
 ---
@@ -1057,7 +1055,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ---
 
-### Sub-phase B5 — Type Conflicts, Shadow Column Resolution (Payloads 32–33)
+### Sub-phase B5 — Type Conflicts, Proposals Held for Review (Payloads 32–33)
 
 ### Payload 32 — invoices, amount_due type conflict (TYPE_CONFLICT, LLM)
 
@@ -1077,7 +1075,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `PENDING_REVIEW`. LLM proposes shadow column `amount_due_text TEXT`. Validation passes. `status = PENDING_REVIEW` in `schema_migration_log`. Original payload value `"waived"` NOT inserted into `amount_due` (numeric column unchanged). Payload itself goes to DLQ or is partially handled — record actual behaviour.
+**Expected:** `DLQ`, `terminal_reason` starts with `TYPE_CONFLICT`. The LLM proposes a change, e.g. a shadow column `amount_due_text TEXT`. Validation passes. The proposal is logged in `schema_migration_log` with `status = PENDING_REVIEW` and **not executed**: `invoices` has no new column and no new row. The payload is in `dlq_ingestion_failures` with `failure_reason = TYPE_CONFLICT`.
 
 ---
 
@@ -1100,7 +1098,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `PENDING_REVIEW`. Shadow column `plan_amount_text TEXT` proposed by LLM. `PENDING_REVIEW` in `schema_migration_log`. RAG context from payload 32's resolution should inform this LLM call — check `rag_context_used` for reference to previous conflict.
+**Expected:** `DLQ`, `terminal_reason` starts with `TYPE_CONFLICT`. A change such as `plan_amount_text TEXT` is proposed by the LLM, logged as `PENDING_REVIEW` and not executed. RAG context from payload 32's conflict should inform this LLM call — check `rag_context_used` for reference to previous conflict.
 
 ---
 
@@ -1113,7 +1111,7 @@ docker compose exec -T db psql -U postgres -d etl_db \
       WHERE table_name IN ('tenants','users')
       AND column_name IN ('website_url','employee_count','email','login_count')
       ORDER BY table_name, column_name;"
-# Expected: all 4 = text or bigint
+# Expected: employee_count and login_count = bigint; website_url and email = character varying
 
 # B2 — All absent columns now exist
 docker compose exec -T db psql -U postgres -d etl_db \
@@ -1134,7 +1132,8 @@ docker compose exec -T db psql -U postgres -d etl_db \
 docker compose exec -T db psql -U postgres -d etl_db \
   -c "SELECT table_name, ddl_statement, llm_generated FROM schema_migration_log
       WHERE llm_generated = true ORDER BY applied_at;"
-# Expected: entries for metadata, properties, preferences, plan_features, amount_due_text, plan_amount_text
+# Expected: entries for metadata, properties, preferences, plan_features (APPLIED), and the
+# proposals for amount_due and plan_amount (PENDING_REVIEW, not executed)
 
 # B4 — PENDING_REVIEW entries
 docker compose exec -T db psql -U postgres -d etl_db \
@@ -1216,7 +1215,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `SUCCESS`. Column is already `TEXT` from payload 16 widening. Long value inserts cleanly. No drift.
+**Expected:** `SUCCESS`. `TYPE_WIDENING` on `website_url VARCHAR(100)` → `TEXT`: the value has more than 100 characters. Rule-based. No LLM.
 
 ---
 
@@ -1713,6 +1712,6 @@ None — stress test execution only.
 ### Next Task
 Awaiting developer instruction.
 Suggested: restore STALE_COLUMN_THRESHOLD to 100 in .env,
-approve or reject PENDING_REVIEW shadow columns in schema_migration_log,
+approve or reject the PENDING_REVIEW proposals in schema_migration_log (approving does not run them),
 review semantic graph FK hints for accuracy.
 ```
