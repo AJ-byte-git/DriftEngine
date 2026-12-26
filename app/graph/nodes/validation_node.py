@@ -3,12 +3,12 @@ app/graph/nodes/validation_node.py
 ────────────────────────────────────
 LangGraph node wrapper for ValidationAgent.
 
-Reads from state : ddl_proposal, target_table
+Reads from state : ddl_proposal, target_table, drift_report
 Writes to state  : validation_result
 
 Three-stage gate — short-circuits on first failure:
-  1. Syntax check  (syntax.py)
-  2. Allowlist     (allowlist.py)
+  1. Syntax check  (syntax.py): exactly one statement
+  2. Allowlist     (allowlist.py): a permitted statement, for this table and column
   3. Schema diff   (schema_diff.py) — skipped for INSERT rewrites from HealingAgent
 
 Rules:
@@ -24,7 +24,7 @@ import logging
 
 from app.db.connection import get_connection
 from app.graph.state import GraphState
-from app.validation.allowlist import check_allowlist
+from app.validation.allowlist import check_ddl_target, check_insert
 from app.validation.schema_diff import check_schema_diff
 from app.validation.syntax import ValidationResult, check_syntax
 
@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 async def validation_node(state: GraphState) -> GraphState:
     """Async LangGraph node — ValidationAgent."""
     proposals = state.get("ddl_proposal")
+    target_table = state["target_table"]
 
     if not proposals:
         logger.warning("validation_node: no ddl_proposal in state — passing vacuously")
@@ -68,7 +69,13 @@ async def validation_node(state: GraphState) -> GraphState:
                 }
 
             # ── Stage 2: Allowlist ────────────────────────────────────────────
-            result = check_allowlist(sql)
+            if all_inserts:
+                result = check_insert(sql, target_table)
+            else:
+                result = check_ddl_target(
+                    sql, target_table, proposal.column_name,
+                    allow_shadow=proposal.requires_human_review,
+                )
             if not result.passed:
                 logger.info(
                     "validation_node: ALLOWLIST failed for %s.%s — %s",

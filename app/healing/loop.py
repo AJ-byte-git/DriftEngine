@@ -9,7 +9,8 @@ Loop (from AGENT.md ## HealingAgent Node):
   3. Inject RAG examples into PROMPT_SELF_HEAL
   4. LLM returns rewritten INSERT sql
   5. Strip markdown fences
-  6. Run syntax + allowlist validation only (no schema_diff for INSERT rewrites)
+  6. Run syntax + allowlist validation only (no schema_diff for INSERT rewrites);
+     the rewrite must be one plain INSERT into the target table
   7. If validation fails → increment heal_attempts, set last_heal_sql, return
   8. If validation passes → execute via query_runner.py
   9. If execution succeeds → set terminal_status "SUCCESS"
@@ -52,7 +53,7 @@ from app.execution.query_runner import InsertExecutionError, execute_insert
 from app.inspector.catalog import get_columns
 from app.semantic.embeddings import EmbeddingUnavailableError, embed
 from app.semantic.vector_store import search_similar
-from app.validation.allowlist import check_allowlist
+from app.validation.allowlist import check_insert, insert_columns
 from app.validation.syntax import check_syntax
 
 logger = logging.getLogger(__name__)
@@ -350,7 +351,7 @@ async def run_healing_loop(
             target_table, payload, pg_error, pg_traceback,
         )
 
-    allowlist_result = check_allowlist(rewritten_sql)
+    allowlist_result = check_insert(rewritten_sql, target_table)
     if not allowlist_result.passed:
         logger.warning(
             "run_healing_loop: rewritten SQL failed allowlist — %s",
@@ -471,20 +472,16 @@ async def _rebuild_statement_from_sql(
     payload: dict,
     conn: AsyncConnection,
 ) -> InsertStatement:
-    """Extract column names from the LLM-rewritten INSERT SQL and rebuild
-    bound_values in the correct order from the payload.
+    """Take the column names from the LLM-rewritten INSERT and rebuild bound_values
+    in that order from the payload.
 
-    Falls back to the raw SQL with payload values if parsing fails.
+    The names come from the AST, so ``"amount"`` and ``Amount`` both find ``amount``.
+    Falls back to a freshly built INSERT if that fails.
     """
     try:
-        # Extract column list from "INSERT INTO table (col1, col2, ...) VALUES"
-        upper = sql.upper()
-        paren_start = upper.index("(") + 1
-        paren_end = upper.index(")")
-        col_str = sql[paren_start:paren_end]
-        cols = [c.strip() for c in col_str.split(",")]
-        bound = [payload.get(c) for c in cols]
-        return InsertStatement(sql=sql, bound_values=bound)
+        return InsertStatement(
+            sql=sql, bound_values=[payload.get(c) for c in insert_columns(sql)]
+        )
     except Exception:
         # Fallback: rebuild entirely from information_schema
         return await build_insert(table_name, payload, conn)
