@@ -33,6 +33,7 @@ from typing import Any
 
 import psycopg
 import psycopg_pool
+from psycopg import sql
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -323,9 +324,9 @@ async def table_schema(db: str, table: str) -> JSONResponse:
                 )
                 col_rows = await cur.fetchall()
 
-                # Row count — table name is allowlist-validated above
+                # A table name may itself contain a double quote: always use Identifier.
                 cur2 = await conn.execute(
-                    f'SELECT COUNT(*) FROM "{table}"'  # noqa: S608  safe — validated
+                    sql.SQL("SELECT COUNT(*) FROM {}").format(sql.Identifier(table))
                 )
                 count_row = await cur2.fetchone()
         finally:
@@ -386,9 +387,8 @@ async def table_sample(db: str, table: str) -> JSONResponse:
                 )
                 col_names = [row[0] for row in await cur.fetchall()]
 
-                # table name is allowlist-validated above
                 cur2 = await conn.execute(
-                    f'SELECT * FROM "{table}" LIMIT 2'  # noqa: S608  safe — validated
+                    sql.SQL("SELECT * FROM {} LIMIT 2").format(sql.Identifier(table))
                 )
                 data_rows = await cur2.fetchall()
         finally:
