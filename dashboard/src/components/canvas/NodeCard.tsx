@@ -42,6 +42,12 @@ const STATE_STYLES: Record<NodeVisualState, StateStyle> = {
     label: 'text-[var(--c-text-primary)]',
     sublabel: 'text-green-300',
   },
+  warning: {
+    bg: 'bg-[color:color-mix(in_srgb,var(--c-warning)_18%,var(--c-bg-node-idle))]',
+    border: 'border-2 border-[var(--c-warning)]',
+    label: 'text-[var(--c-text-primary)]',
+    sublabel: 'text-amber-300',
+  },
 }
 
 // Selection replaces only the border, so the state's background stays readable.
@@ -77,7 +83,7 @@ export default function NodeCard({ data }: { data: CanvasNodeData }): JSX.Elemen
   return (
     <div
       title={data.tooltip}
-      className={`box-border flex h-[72px] w-[180px] items-center gap-3 rounded-[10px] px-3 ${style.bg} ${
+      className={`relative box-border flex h-[72px] w-[180px] items-center gap-3 rounded-[10px] px-3 ${style.bg} ${
         data.selected ? SELECTED_BORDER : style.border
       }`}
     >
@@ -96,6 +102,11 @@ export default function NodeCard({ data }: { data: CanvasNodeData }): JSX.Elemen
           {data.sublabel}
         </div>
       </div>
+      {data.badge ? (
+        <span className="absolute -right-2 -top-2.5 rounded-full border border-[var(--c-edge-error)] bg-[var(--c-bg-node-error)] px-1.5 text-[11px] font-semibold leading-[18px] text-red-300">
+          {data.badge}
+        </span>
+      ) : null}
     </div>
   )
 }
