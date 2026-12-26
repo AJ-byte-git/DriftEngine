@@ -271,7 +271,8 @@ class TestRejections:
         assert spy.calls == 0
 
     async def test_malformed_json_is_400_even_with_a_source_header(self, client, spy):
-        r = await client.post("/ingest/sync", content="{oops", headers={"X-Source-ID": "crm"})
+        r = await client.post("/ingest/sync", content="{oops", headers={
+            "X-Source-ID": "crm", "Content-Type": "application/json"})
         _assert_detail_only(r, 400)
 
     @pytest.mark.parametrize("sid", ["", "x" * 65, "has space", "a/b", "naïve"])
@@ -578,7 +579,8 @@ class TestPipelineOrder:
             # 422, 400, 501 (normalize)
             r = await asyncio.wait_for(client.post("/ingest/sync", json={"table": table}), 2)
             assert r.status_code == 422
-            r = await asyncio.wait_for(client.post("/ingest/sync", content="{"), 2)
+            r = await asyncio.wait_for(client.post(
+                "/ingest/sync", content="{", headers={"Content-Type": "application/json"}), 2)
             assert r.status_code == 400
             monkeypatch.setattr(settings, "source_adapters", {"s": "key_value"})
             r = await asyncio.wait_for(
@@ -637,7 +639,7 @@ class TestOpenAPI:
         assert {"X-Source-ID", "X-Idempotency-Key"} <= set(params)
         assert all(p["in"] == "header" and p["required"] is False for p in params.values())
         assert all(p.get("description") for p in params.values())
-        assert {ok, "400", "409", "422", "429", "501", "503"} | extra == set(op["responses"])
+        assert {ok, "400", "409", "415", "422", "429", "501", "503"} | extra == set(op["responses"])
         for code in ("409", "429", "503"):
             assert "Retry-After" in op["responses"][code]["headers"]
         assert "Idempotent-Replayed" in op["responses"][ok]["headers"]
