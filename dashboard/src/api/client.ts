@@ -5,8 +5,10 @@ import type {
   AnalysisRequest,
   DatabaseList,
   HealthStatus,
+  IngestAccepted,
   IngestRequest,
   IngestResponse,
+  JobRecord,
   Stats,
   TableHistory,
   TableList,
@@ -19,6 +21,26 @@ const http = axios.create({
   baseURL: 'http://localhost:8000',
   timeout: 120_000,  // 2 min — LLM calls (TYPE_CONFLICT, NEW_NESTED) can take 30–60s
 })
+
+// A job lookup is a quick read, repeated by the poller: a hung one must not block it.
+const JOB_TIMEOUT_MS = 10_000
+
+export function isNotFound(err: unknown): boolean {
+  return axios.isAxiosError(err) && err.response?.status === 404
+}
+
+/** One line for the user: the API's own `detail` when it sent one. */
+export function apiErrorMessage(err: unknown): string {
+  if (!axios.isAxiosError<{ detail?: unknown }>(err)) {
+    return err instanceof Error ? err.message : 'Request failed.'
+  }
+  if (!err.response) {
+    return err.code === 'ECONNABORTED' ? 'The API did not answer in time.' : 'Cannot reach the API.'
+  }
+  const detail = err.response.data?.detail
+  const text = typeof detail === 'string' && detail ? detail : 'Request failed.'
+  return `${text} (HTTP ${err.response.status})`
+}
 
 // ── Dashboard endpoints ───────────────────────────────────────────────────────
 
@@ -92,6 +114,21 @@ export const api = {
   /** POST /ingest/sync — waits for the job; POST /ingest only returns 202 + job_id */
   ingest: async (req: IngestRequest): Promise<IngestResponse> => {
     const res = await http.post<IngestResponse>('/ingest/sync', req)
+    return res.data
+  },
+
+  /** POST /ingest — enqueues and returns at once; follow the job with getJob */
+  enqueue: async (req: IngestRequest): Promise<IngestAccepted> => {
+    const res = await http.post<IngestAccepted>('/ingest', req)
+    return res.data
+  },
+
+  /** GET /jobs/{job_id} */
+  getJob: async (jobId: string, signal?: AbortSignal): Promise<JobRecord> => {
+    const res = await http.get<JobRecord>(`/jobs/${encodeURIComponent(jobId)}`, {
+      signal,
+      timeout: JOB_TIMEOUT_MS,
+    })
     return res.data
   },
 }
