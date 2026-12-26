@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookOpen, ChevronDown, ChevronUp, Send, Upload } from 'lucide-react'
+import { BookOpen, ChevronDown, ChevronUp, Send, Upload, Workflow } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useRef, useState } from 'react'
-import { api } from '../api/client'
+import { useNavigate } from 'react-router-dom'
+import { api, apiErrorMessage } from '../api/client'
 import DiffView from '../components/DiffView'
 import ExecutionTrace from '../components/ExecutionTrace'
 import type { IngestResponse } from '../types'
@@ -219,6 +220,7 @@ const CATEGORY_COLOURS: Record<string, string> = {
 
 export default function PayloadTester() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [method, setMethod] = useState<InputMethod>('manual')
@@ -228,6 +230,7 @@ export default function PayloadTester() {
   const [dragging, setDragging] = useState(false)
 
   const [sending, setSending] = useState(false)
+  const [enqueueing, setEnqueueing] = useState(false)
   const [result, setResult] = useState<IngestResponse | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [sentAt, setSentAt] = useState<string | null>(null)
@@ -322,6 +325,23 @@ export default function PayloadTester() {
       toast.error('Ingest request failed')
     } finally {
       setSending(false)
+    }
+  }
+
+  /** Enqueues only; the Pipeline page follows the job from there. */
+  async function handleSendAndTrack() {
+    if (!parsed) return
+    setEnqueueing(true)
+    setSendError(null)
+    setResult(null)
+    try {
+      const { job_id } = await api.enqueue(parsed)
+      navigate(`/pipeline?job=${encodeURIComponent(job_id)}`)
+    } catch (err: unknown) {
+      setSendError(apiErrorMessage(err))
+      toast.error('Ingest request failed')
+    } finally {
+      setEnqueueing(false)
     }
   }
 
@@ -499,20 +519,33 @@ export default function PayloadTester() {
           </p>
         )}
 
-        {/* Send button */}
-        <button
-          onClick={() => void handleSend()}
-          disabled={!parsed || sending}
-          className="flex items-center gap-2 rounded-lg bg-[var(--c-accent)] px-5 py-2.5 text-sm
-                     font-semibold text-white hover:bg-[var(--c-accent-hover)] transition-colors
-                     disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          {sending
-            ? <span className="h-4 w-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-            : <Send size={14} />
-          }
-          {sending ? 'Sending…' : 'Send to Ingest API'}
-        </button>
+        {/* Send buttons */}
+        <div className="flex flex-wrap gap-3">
+          <button
+            onClick={() => void handleSend()}
+            disabled={!parsed || sending || enqueueing}
+            className="flex items-center gap-2 rounded-lg bg-[var(--c-accent)] px-5 py-2.5 text-sm
+                       font-semibold text-white hover:bg-[var(--c-accent-hover)] transition-colors
+                       disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {sending
+              ? <span className="h-4 w-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+              : <Send size={14} />
+            }
+            {sending ? 'Sending…' : 'Send to Ingest API'}
+          </button>
+          <button
+            onClick={() => void handleSendAndTrack()}
+            disabled={!parsed || sending || enqueueing}
+            title="Enqueue the payload and follow the job on the Pipeline page"
+            className="flex items-center gap-2 rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-elevated)]
+                       px-5 py-2.5 text-sm font-semibold text-[var(--c-text-primary)] transition-colors
+                       enabled:hover:bg-[var(--c-bg-node-active)] disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Workflow size={14} />
+            {enqueueing ? 'Enqueueing…' : 'Send & track'}
+          </button>
+        </div>
       </div>
 
       {/* ── Right panel — result ─────────────────────────────────────────── */}
