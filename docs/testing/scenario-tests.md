@@ -567,7 +567,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "customers",
     "payload": {
-      "id": 42,
       "customer_name": "Ravi Sharma",
       "email": "ravi@example.com",
       "created_at": "2026-09-19T09:00:00Z"

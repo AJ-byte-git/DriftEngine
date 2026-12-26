@@ -189,7 +189,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 1,
       "company_name": "Stackline Analytics",
       "domain": "stacklineanalytics.example",
       "billing_email": "billing@stacklineanalytics.example",
@@ -216,7 +215,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 2,
       "company_name": "Loopkit",
       "domain": "loopkit.example",
       "billing_email": "finance@loopkit.example",
@@ -243,7 +241,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 3,
       "company_name": "Ferrovane Systems GmbH",
       "domain": "ferrovane-systems.example",
       "billing_email": "accounts@ferrovane-systems.example",
@@ -270,7 +267,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 4,
       "company_name": "Meridian Health Tech",
       "domain": "meridianhealth.example",
       "billing_email": "billing@meridianhealth.example",
@@ -297,7 +293,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 5,
       "company_name": "Nuvostra",
       "domain": "nuvostra.example",
       "billing_email": "ops-billing@nuvostra.example",
@@ -327,7 +322,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 1,
       "tenant_id": 1,
       "full_name": "Priya Sundaram",
       "email": "p.sundaram@stacklineanalytics.example",
@@ -349,7 +343,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 8,
       "tenant_id": 2,
       "full_name": "Marcus Osei",
       "email": "marcus@loopkit.example",
@@ -371,7 +364,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 13,
       "tenant_id": 3,
       "full_name": "Elke Hartmann",
       "email": "e.hartmann@ferrovane-systems.example",
@@ -393,7 +385,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 17,
       "tenant_id": 4,
       "full_name": "Sandra Obi",
       "email": "s.obi@meridianhealth.example",
@@ -415,7 +406,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 21,
       "tenant_id": 5,
       "full_name": "Charlotte Finch",
       "email": "c.finch@nuvostra.example",
@@ -442,7 +432,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 1,
       "tenant_id": 1,
       "plan_name": "Enterprise Plus",
       "status": "active",
@@ -466,7 +455,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 2,
       "tenant_id": 2,
       "plan_name": "Growth Monthly",
       "status": "active",
@@ -490,7 +478,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 3,
       "tenant_id": 5,
       "plan_name": "Growth Annual",
       "status": "active",
@@ -514,7 +501,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "events",
     "payload": {
-      "id": 1,
       "user_id": 1,
       "tenant_id": 1,
       "event_type": "user.login",
@@ -535,7 +521,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "invoices",
     "payload": {
-      "id": 1,
       "subscription_id": 1,
       "tenant_id": 1,
       "amount_due": 24000.00,
@@ -604,7 +589,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 1,
       "company_name": "Stackline Analytics",
       "domain": "stacklineanalytics.example",
       "billing_email": "billing@stacklineanalytics.example",
@@ -640,7 +624,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 4,
       "company_name": "Meridian Health Tech",
       "domain": "meridianhealth.example",
       "billing_email": "billing@meridianhealth.example",
@@ -667,7 +650,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 99,
       "tenant_id": 1,
       "full_name": "Alexander Bartholomew-Cunningham",
       "email": "alexander.bartholomew-cunningham+saas-notifications@enterprise.stacklineanalytics.example",
@@ -695,7 +677,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 1,
       "tenant_id": 1,
       "full_name": "Priya Sundaram",
       "email": "p.sundaram@stacklineanalytics.example",
@@ -747,7 +728,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 1,
       "company_name": "Stackline Analytics",
       "domain": "stacklineanalytics.example",
       "billing_email": "billing@stacklineanalytics.example",
@@ -772,7 +752,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 3,
       "company_name": "Ferrovane Systems GmbH",
       "domain": "ferrovane-systems.example",
       "billing_email": "accounts@ferrovane-systems.example",
@@ -797,7 +776,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 8,
       "tenant_id": 2,
       "full_name": "Marcus Osei",
       "email": "marcus@loopkit.example",
@@ -824,7 +802,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 21,
       "tenant_id": 5,
       "full_name": "Charlotte Finch",
       "email": "c.finch@nuvostra.example",
@@ -851,7 +828,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 13,
       "tenant_id": 3,
       "full_name": "Elke Hartmann",
       "email": "e.hartmann@ferrovane-systems.example",
@@ -880,7 +856,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 4,
       "tenant_id": 4,
       "plan_name": "Enterprise Plus",
       "status": "cancelled",
@@ -906,7 +881,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "events",
     "payload": {
-      "id": 2,
       "user_id": 8,
       "tenant_id": 2,
       "event_type": "feature.used",
@@ -930,7 +904,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "invoices",
     "payload": {
-      "id": 2,
       "subscription_id": 2,
       "tenant_id": 2,
       "amount_due": 299.00,
@@ -959,7 +932,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 2,
       "company_name": "Loopkit",
       "domain": "loopkit.example",
       "billing_email": "finance@loopkit.example",
@@ -997,7 +969,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "events",
     "payload": {
-      "id": 3,
       "user_id": 21,
       "tenant_id": 5,
       "event_type": "report.viewed",
@@ -1029,7 +1000,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 22,
       "tenant_id": 5,
       "full_name": "Idris Kamara",
       "email": "i.kamara@nuvostra.example",
@@ -1065,7 +1035,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 1,
       "tenant_id": 1,
       "plan_name": "Enterprise Plus",
       "status": "active",
@@ -1098,7 +1067,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "invoices",
     "payload": {
-      "id": 3,
       "subscription_id": 3,
       "tenant_id": 5,
       "amount_due": "waived",
@@ -1121,7 +1089,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 5,
       "tenant_id": 3,
       "plan_name": "Enterprise Custom",
       "status": "active",
@@ -1217,7 +1184,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "events",
     "payload": {
-      "id": 4,
       "user_id": 17,
       "event_type": "account.suspended"
     }
@@ -1236,7 +1202,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 5,
       "company_name": "Nuvostra",
       "domain": "nuvostra.example",
       "billing_email": "ops-billing@nuvostra.example",
@@ -1263,7 +1228,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 200,
       "tenant_id": 2,
       "full_name": "Duplicate Account",
       "email": "marcus@loopkit.example",
@@ -1298,7 +1262,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "invoices",
     "payload": {
-      "id": 4,
       "subscription_id": 1,
       "tenant_id": 1,
       "amount_due": null,
@@ -1321,7 +1284,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "events",
     "payload": {
-      "id": 5,
       "user_id": 1,
       "tenant_id": 1,
       "event_type": "dashboard.customised",
@@ -1365,52 +1327,52 @@ Fire all 10 simultaneously:
 ```bash
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":6,"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","discount_code":"ENTERPRISE10"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","discount_code":"ENTERPRISE10"}}' \
   > /tmp/concurrent_1.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":7,"tenant_id":2,"plan_name":"Growth Monthly","status":"active","billing_cycle":"monthly","plan_amount":299.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","trial_extended_at":"2026-02-01T00:00:00Z"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":2,"plan_name":"Growth Monthly","status":"active","billing_cycle":"monthly","plan_amount":299.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","trial_extended_at":"2026-02-01T00:00:00Z"}}' \
   > /tmp/concurrent_2.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":8,"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","mrr_amount":249.00}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","mrr_amount":249.00}}' \
   > /tmp/concurrent_3.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":9,"tenant_id":4,"plan_name":"Enterprise Plus","status":"cancelled","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2022-07-20T00:00:00Z","renews_at":"2026-07-20T00:00:00Z","churned_at":"2026-02-28T00:00:00Z"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":4,"plan_name":"Enterprise Plus","status":"cancelled","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2022-07-20T00:00:00Z","renews_at":"2026-07-20T00:00:00Z","churned_at":"2026-02-28T00:00:00Z"}}' \
   > /tmp/concurrent_4.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":10,"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","referral_source":"partner_channel"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","referral_source":"partner_channel"}}' \
   > /tmp/concurrent_5.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":11,"tenant_id":2,"plan_name":"Growth Monthly","status":"active","billing_cycle":"monthly","plan_amount":299.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","contract_url":"https://contracts.loopkit.example/sub_growth_2026.pdf"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":2,"plan_name":"Growth Monthly","status":"active","billing_cycle":"monthly","plan_amount":299.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","contract_url":"https://contracts.loopkit.example/sub_growth_2026.pdf"}}' \
   > /tmp/concurrent_6.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":12,"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","auto_renew":true}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","auto_renew":true}}' \
   > /tmp/concurrent_7.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":13,"tenant_id":3,"plan_name":"Starter Monthly","status":"active","billing_cycle":"monthly","plan_amount":49.00,"started_at":"2025-09-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","next_invoice_at":"2026-04-01T00:00:00Z"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":3,"plan_name":"Starter Monthly","status":"active","billing_cycle":"monthly","plan_amount":49.00,"started_at":"2025-09-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","next_invoice_at":"2026-04-01T00:00:00Z"}}' \
   > /tmp/concurrent_8.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":14,"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","seat_count":500}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","seat_count":500}}' \
   > /tmp/concurrent_9.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":15,"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","notes":"Auto-upgraded from monthly. Customer requested annual lock-in."}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","notes":"Auto-upgraded from monthly. Customer requested annual lock-in."}}' \
   > /tmp/concurrent_10.json &
 
 wait
@@ -1504,7 +1466,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 2,
       "company_name": "Loopkit",
       "domain": "loopkit.example",
       "billing_email": "finance@loopkit.example",
@@ -1525,7 +1486,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 5,
       "company_name": "Nuvostra",
       "domain": "nuvostra.example",
       "billing_email": "ops-billing@nuvostra.example",
@@ -1549,7 +1509,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 10,
       "tenant_id": 2,
       "full_name": "Dev Patel",
       "email": "dev.patel@loopkit.example",
@@ -1573,7 +1532,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 23,
       "tenant_id": 5,
       "full_name": "Yasmin Al-Rashid",
       "email": "y.alrashid@nuvostra.example",
