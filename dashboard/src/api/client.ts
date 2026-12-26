@@ -7,7 +7,9 @@ import type {
   HealthStatus,
   IngestAccepted,
   IngestResponse,
+  JobList,
   JobRecord,
+  JobStatusFilter,
   Stats,
   TableHistory,
   TableList,
@@ -23,6 +25,8 @@ const http = axios.create({
 
 // A job lookup is a quick read, repeated by the poller: a hung one must not block it.
 const JOB_TIMEOUT_MS = 10_000
+// The API gives up on a read with a 503 after about 12 s; wait long enough to get it.
+const JOB_LIST_TIMEOUT_MS = 15_000
 
 // An ingest body is sent exactly as written. Re-serialising it would drop duplicate
 // keys and round large integers before the API saw them, and axios trims a JSON
@@ -127,6 +131,24 @@ export const api = {
   /** POST /ingest — enqueues and returns at once; follow the job with getJob */
   enqueue: async (body: string): Promise<IngestAccepted> => {
     const res = await http.post<IngestAccepted>('/ingest', body, RAW_JSON)
+    return res.data
+  },
+
+  /** GET /jobs, newest first. The API has no status=ALL: the parameter is left out. */
+  listJobs: async (
+    filter: JobStatusFilter,
+    page: { limit: number; offset?: number },
+    signal?: AbortSignal,
+  ): Promise<JobList> => {
+    const res = await http.get<JobList>('/jobs', {
+      params: {
+        status: filter === 'ALL' ? undefined : filter,
+        limit: page.limit,
+        offset: page.offset || undefined,
+      },
+      signal,
+      timeout: JOB_LIST_TIMEOUT_MS,
+    })
     return res.data
   },
 

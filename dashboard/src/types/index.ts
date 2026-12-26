@@ -219,6 +219,19 @@ export interface JobRecord {
   result: IngestResponse | null
 }
 
+/**
+ * GET /jobs (app/routers/read_api.py). Its items come from the database, so their
+ * `attempt` and `current_node` are null and `nodes` is empty.
+ */
+export interface JobList {
+  jobs: JobRecord[] // newest first
+  total: number // every job matching the filters
+  limit: number
+  offset: number
+}
+
+export type JobStatusFilter = 'ALL' | JobStatus
+
 /** 202 body of POST /ingest. */
 export interface IngestAccepted {
   job_id: string

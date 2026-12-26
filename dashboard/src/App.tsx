@@ -4,22 +4,11 @@ import { Toaster } from 'react-hot-toast'
 import Sidebar from './components/Sidebar'
 import Analysis from './pages/Analysis'
 import ExplorerHistory from './pages/ExplorerHistory'
+import JobQueue from './pages/JobQueue'
 import Overview from './pages/Overview'
 import PayloadTester from './pages/PayloadTester'
 import Pipeline from './pages/Pipeline'
 import ReviewQueue from './pages/ReviewQueue'
-
-// Phase 1 stub — replaced by the real Job Queue page in Phase 6
-function JobQueuePlaceholder(): JSX.Element {
-  return (
-    <div className="p-8">
-      <h1 className="text-2xl font-bold text-white">Job Queue</h1>
-      <p className="mt-2 text-sm text-gray-400">
-        The async job list is coming soon.
-      </p>
-    </div>
-  )
-}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -45,7 +34,7 @@ export default function App() {
               <Route path="/analysis" element={<Analysis />} />
               <Route path="/review" element={<ReviewQueue />} />
               <Route path="/pipeline" element={<Pipeline />} />
-              <Route path="/jobs" element={<JobQueuePlaceholder />} />
+              <Route path="/jobs" element={<JobQueue />} />
             </Routes>
           </main>
         </div>
