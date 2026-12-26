@@ -894,7 +894,12 @@ class MigrationReviewRequest(BaseModel):
 
 @router.patch("/migration/{migration_id}/review", summary="Approve or reject a migration")
 async def review_migration(migration_id: int, body: MigrationReviewRequest) -> JSONResponse:
-    """Set status = APPLIED or ROLLED_BACK and record reviewed_by."""
+    """Set the row's status (approve → `APPLIED`, reject → `ROLLED_BACK`) and `reviewed_by`.
+
+    **Only the log row changes.**  A `PENDING_REVIEW` proposal has not been executed, and
+    approving it does not execute it: run `ddl_statement` yourself.  After either action the
+    next payload with the same type conflict gets a new proposal.
+    """
     if body.action not in ("approve", "reject"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

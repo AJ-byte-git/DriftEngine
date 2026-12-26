@@ -52,7 +52,8 @@
 | **LLM-Assisted Reasoning** | Calls Groq / Gemini for nested/complex types, type conflicts, and self-healing — informed by RAG context |
 | **Cross-Table Semantic Awareness** | Infers FK relationships and naming pattern links across tables, surfaced as schema suggestions |
 | **JSONB Fallback** | Routes nested arrays and volatile objects to PostgreSQL JSONB columns |
-| **Safe Type Widening** | Automatically promotes compatible types (e.g. INT → BIGINT, VARCHAR → TEXT) |
+| **Safe Type Widening** | Automatically promotes compatible types (e.g. INT → BIGINT, VARCHAR → TEXT), only when the column cannot hold the value |
+| **Type Conflict Review** | A type change proposed by the LLM is recorded as `PENDING_REVIEW` and never executed; the payload goes to the dead-letter queue |
 | **Mandatory Validation Layer** | Every DDL or SQL proposal passes syntax check, allowlist gate, and schema diff confirmation |
 | **Explicit Column Mapping** | INSERT statements built with explicit column-to-value mapping — never `json_populate_record` |
 | **Self-Healing Loop** | Captures tracebacks, queries RAG for similar past failures, rewrites SQL, retries up to 3× |
@@ -486,11 +487,20 @@ All vector memory lives in PostgreSQL via the `pgvector` extension.
 - `NEW_NESTED`: LLM receives `SemanticContext.rag_examples` as few-shot examples
 - `TYPE_CONFLICT`: LLM receives conflict details + RAG examples of similar past conflicts
 - LLM output is raw text — not executed until Validation Layer clears it
-- `requires_human_review: True` for all `TYPE_CONFLICT` proposals
+- `requires_human_review: True` for all `TYPE_CONFLICT` proposals: these are never executed, even when valid
 
-An `ALTER COLUMN ... TYPE` runs only if it keeps every value the column can hold (to `TEXT`, `INT` → `BIGINT`, `REAL` → `DOUBLE PRECISION`, a longer `VARCHAR`, ...), and `USING` may only cast the column straight to the new type. Any other type change is not executed: the job ends in `PENDING_REVIEW`.
+An `ALTER COLUMN ... TYPE` runs only if it keeps every value the column can hold (to `TEXT`, `INT` → `BIGINT`, `REAL` → `DOUBLE PRECISION`, a longer `VARCHAR`, ...), and `USING` may only cast the column straight to the new type. Any other type change fails validation: the job ends in `PENDING_REVIEW`, and nothing is logged or dead-lettered.
 
-Before proposing a shadow column for `TYPE_CONFLICT`, DDL node checks if any `{col}_*` column already exists. If yes: routes directly to DLQ with `failure_reason: SHADOW_COLUMN_EXISTS`.
+### Type Conflicts — proposed, never executed
+
+A `TYPE_CONFLICT` is a value that the existing column cannot hold exactly and that no safe widening makes room for (see [What counts as drift](#what-counts-as-drift-on-an-existing-column)).
+
+1. The LLM proposes one change per conflicting column: widen it to `TEXT`, or add a shadow column `{col}_{suffix}`.
+2. A proposal that passes validation is written to `schema_migration_log` with `status: PENDING_REVIEW`. It is not executed, cached or remembered as validated DDL.
+3. The payload goes to the dead-letter queue with `failure_reason: TYPE_CONFLICT`, and the job ends in `DLQ`. Nothing else in that payload is executed either, such as an `ADD COLUMN` for a new key.
+4. While a proposal for the same table and column is `PENDING_REVIEW`, further conflicts on that column go straight to the dead-letter queue without an LLM call.
+
+Approving or rejecting a proposal (`PATCH /dashboard/migration/{id}/review`) only changes the log row's `status` and `reviewed_by`. **Approving does not run the DDL.** After either action, the next conflict on that column gets a new proposal.
 
 ---
 
@@ -757,12 +767,34 @@ All read responses, errors included, carry `X-Data-Source: replica` and `X-Repli
 | New key, scalar — no name pattern match | No | No | Rule-based DDL |
 | New key, scalar — Layer 1 pattern match | Layer 1 only | No | Rule-based DDL with type override |
 | New key, nested object/array | All 3 layers | Yes (RAG-informed) | `ADD COLUMN JSONB` |
+| Existing column that holds the value | No | No | None — direct INSERT |
 | Existing column, safe widening | No | No | `ALTER COLUMN TYPE` |
-| Existing column, type conflict | All 3 layers | Yes (RAG-informed) | Propose resolution → `PENDING_REVIEW` |
+| Existing column, type conflict | All 3 layers | Yes (RAG-informed) | Record proposal as `PENDING_REVIEW` (not executed) → DLQ |
+| Same conflict, proposal already pending | All 3 layers | No | DLQ |
 | INSERT execution failure | Layer 2 (DLQ RAG) | Yes (RAG-informed) | Rewrite SQL → retry up to 3× → DLQ |
 | Column absent from payload | No | No | `NULL` bound |
 | Column absent N consecutive runs | No | No | `STALE_COLUMN_CANDIDATE` flag |
 | Primary DB unreachable | No | No | `DB_UNAVAILABLE` → job PENDING |
+
+### What counts as drift on an existing column
+
+A value that the column can hold **exactly** is not drift, whatever its JSON type (`app/inspector/column_fit.py`):
+
+| Column | Holds | Conflict |
+|---|---|---|
+| Integer types | Whole numbers in range: `42`, `2.0`, `"42"` | `1.5`, `"1.0"`, `"pending"`, `"007"`, `true`, out of range |
+| `NUMERIC(p,s)` | Numbers and numeric strings with that many digits: `50`, `"19.99"` | `"12 USD"`, `"NaN"`, a string with too many digits |
+| `REAL`, `DOUBLE PRECISION` | Numbers and numeric strings that the type stores exactly | `"n/a"`, `9007199254740993` |
+| `BOOLEAN` | `true`, and the strings PostgreSQL documents: `"yes"`, `"off"`, `"1"`, ... | `1`, `"maybe"` |
+| `DATE` | `"2026-01-02"` | A string with a time of day |
+| `TIMESTAMPTZ` | ISO 8601 with or without an offset, up to microseconds; without an offset it is read in the database's time zone | `"soon"`, invalid dates, finer than a microsecond, a number |
+| `TIMESTAMP` | ISO 8601 without an offset, or in UTC | Any other offset |
+| `UUID` | A UUID string | Any other string |
+| `JSON`, `JSONB` | Objects, arrays, and strings that contain one | Other strings, numbers, booleans |
+| `TEXT` | Everything; numbers, booleans and JSON are stored as text | — |
+| `VARCHAR(n)`, `CHAR(n)` | The same, up to `n` characters | A number or JSON longer than `n` |
+
+If the value does not fit, but a wider type of the same kind holds it (`INT` → `BIGINT`, `NUMERIC(18,4)` → `NUMERIC`, `REAL` → `DOUBLE PRECISION`, `VARCHAR` → `TEXT`), the column is widened. Numeric strings never widen a column. Columns of other types (`INET`, `INTERVAL`, enums, arrays, ...) treat every value as a conflict.
 
 ---
 
@@ -802,7 +834,7 @@ Failed payloads written to `dlq_ingestion_failures`:
 | `failed_at` | TIMESTAMPTZ | Failure timestamp |
 | `target_table` | TEXT | Intended destination table |
 | `raw_payload` | JSONB | Original payload |
-| `failure_reason` | TEXT | `TYPE_CONFLICT`, `VALIDATION_REJECTED`, `MAX_RETRIES_EXCEEDED`, `CONSTRAINT_VIOLATION`, `VALUE_NOT_KEPT`, `SHADOW_COLUMN_EXISTS`, `LLM_CIRCUIT_OPEN` |
+| `failure_reason` | TEXT | `TYPE_CONFLICT`, `VALIDATION_REJECTED`, `MAX_RETRIES_EXCEEDED`, `CONSTRAINT_VIOLATION`, `VALUE_NOT_KEPT`, `LLM_CIRCUIT_OPEN`, `LLM_UNAVAILABLE`; rows from older versions may have `SHADOW_COLUMN_EXISTS` |
 | `pg_error_message` | TEXT | PostgreSQL error |
 | `pg_traceback` | TEXT | Full traceback |
 | `retry_count` | INTEGER | Self-healing attempts made |
@@ -814,20 +846,21 @@ Failed payloads written to `dlq_ingestion_failures`:
 
 ## Schema Version History
 
-Every structural change logged in `schema_migration_log`:
+Every structural change, and every proposed one waiting for review, is logged in `schema_migration_log`:
 
 | Column | Type | Description |
 |---|---|---|
 | `id` | BIGSERIAL | Primary key |
-| `applied_at` | TIMESTAMPTZ | DDL execution time |
+| `applied_at` | TIMESTAMPTZ | DDL execution time; for `PENDING_REVIEW`, when it was proposed |
 | `table_name` | TEXT | Target table |
-| `ddl_statement` | TEXT | Exact DDL executed |
+| `column_name` | TEXT | Payload key the DDL is for (NULL in old rows) |
+| `ddl_statement` | TEXT | Exact DDL executed or proposed |
 | `drift_type` | TEXT | `ADDITIVE_SCALAR`, `TYPE_WIDENING`, `JSONB_FALLBACK`, `LLM_GENERATED` |
 | `triggered_by_payload` | JSONB | Payload that caused drift |
 | `llm_generated` | BOOLEAN | Whether LLM produced this DDL |
 | `semantic_note` | TEXT | Cross-table hints or Layer 1 override notes |
 | `rag_context_used` | JSONB | RAG examples used in DDL generation |
-| `status` | TEXT | `APPLIED`, `ROLLED_BACK`, `PENDING_REVIEW` |
+| `status` | TEXT | `APPLIED`; `PENDING_REVIEW` (proposed, not executed); after a review `APPLIED` or `ROLLED_BACK`, which does not run or undo any DDL |
 | `reviewed_by` | TEXT | NULL until manually signed off |
 
 ---
@@ -978,7 +1011,7 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 | Embedding model | Gemini `gemini-embedding-001` (primary), sentence-transformers (fallback) | Free tier primary; local fallback for API outages |
 | LLM call threshold | Rule-based for scalar drift; LLM only for nested, conflicts, self-healing | Minimizes latency and API quota; LLM calls enriched with RAG |
 | Validation layer | Mandatory three-stage gate for all LLM output | LLM is proposal engine only; validation is the trust boundary |
-| Type narrowing | Safe widenings auto-execute; conflicts → DLQ + human review | Follows PostgreSQL practice; prevents silent data corruption |
+| Type narrowing | Safe widenings auto-execute; conflicts → DLQ + human review, never executed | Follows PostgreSQL practice; prevents silent data corruption |
 | INSERT strategy | Explicit column mapping — never `json_populate_record` | Full auditability; precise failure point for self-healing |
 | Concurrency (single process) | Per-table FCFS `asyncio.Lock` | Prevents DDL races within a single worker without heavyweight locking |
 | Concurrency (multi-worker) | Consistent hashing of `target_table` to fixed worker | Preserves FCFS guarantee across worker pool without TTL/heartbeat complexity |
@@ -1016,7 +1049,9 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 ### Scenario 4 — Type Conflict with PENDING_REVIEW
 **Payload:** `{ "order_id": 1004, "amount": "pending" }`
 
-**Expected:** `amount` → `TYPE_CONFLICT` (column `NUMERIC(18,4)`, incoming `TEXT`). SemanticAnalysisAgent retrieves past conflict resolutions. LLM proposes resolution. `requires_human_review: True`. Payload → DLQ. `status: PENDING_REVIEW` in log. MemoryAgent writes `DLQ_RECORD`.
+**Expected:** `amount` → `TYPE_CONFLICT` (column `NUMERIC(18,4)`, incoming `TEXT`). SemanticAnalysisAgent retrieves past conflict resolutions. LLM proposes resolution. `requires_human_review: True`. The proposal is logged with `status: PENDING_REVIEW` and not executed: the table is unchanged. Payload → DLQ with `failure_reason: TYPE_CONFLICT`; terminal status `DLQ`. MemoryAgent writes `DLQ_RECORD`.
+
+**Repeat:** `{ "order_id": 1005, "amount": "waived" }` → DLQ with `TYPE_CONFLICT` again, without an LLM call or a second proposal. `{ "order_id": 1006, "amount": 50 }` and `"amount": "50.00"` fit the column and succeed.
 
 ### Scenario 5 — Self-Healing with RAG Context
 **Payload:** Passes inspection but fails at INSERT (value exceeds constraint).
