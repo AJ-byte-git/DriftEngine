@@ -305,7 +305,8 @@ async def test_drift_summary(seeded, client):
     assert body["dlq"]["total"] == sum(body["dlq"]["by_failure_reason"].values())
     assert body["dlq"]["total"] - body["dlq"]["unresolved"] >= 1
     newest = body["tables"][0]
-    assert (newest["table"], newest["migrations"]) == (seeded["table"], 4)
+    # Not the PENDING_REVIEW row: a proposal has not migrated anything.
+    assert (newest["table"], newest["migrations"]) == (seeded["table"], 3)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

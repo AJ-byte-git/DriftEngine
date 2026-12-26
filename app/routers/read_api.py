@@ -199,7 +199,7 @@ async def _table_exists(conn: AsyncConnection, table: str) -> bool:
 
 class Migration(BaseModel):
     id: int
-    applied_at: str
+    applied_at: str                     # PENDING_REVIEW: when it was proposed (it has not run)
     ddl_statement: str
     drift_type: str
     llm_generated: bool
@@ -459,6 +459,7 @@ async def drift_summary() -> dict:
                    max(applied_at) AS last_migration_at
             FROM schema_migration_log
             WHERE table_name <> ALL(%s) AND NOT starts_with(table_name, 'pg_')
+              AND status <> 'PENDING_REVIEW'
             GROUP BY table_name
             ORDER BY max(applied_at) DESC, table_name
             LIMIT 50
