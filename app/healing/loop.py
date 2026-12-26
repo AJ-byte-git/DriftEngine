@@ -12,7 +12,9 @@ Loop (from AGENT.md ## HealingAgent Node):
   6. Run syntax + allowlist validation only (no schema_diff for INSERT rewrites);
      the rewrite must be one plain INSERT into the target table
   7. If validation fails → increment heal_attempts, set last_heal_sql, return
-  8. If validation passes → execute via query_runner.py
+  8. If validation passes → execute via query_runner.py, then read the row back.
+     Unless every non-null payload value is in the column of its key, roll the
+     row back: a rewrite may not rename, omit, replace or narrow a column.
   9. If execution succeeds → set terminal_status "SUCCESS"
  10. If execution fails → increment heal_attempts, set last_heal_sql, return
  11. If heal_attempts == max_retries → write to dlq_ingestion_failures,
@@ -42,18 +44,23 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from datetime import date, datetime, time
+from decimal import Decimal
+from uuid import UUID
 
-from psycopg import AsyncConnection
+import psycopg
+from psycopg import AsyncConnection, sql
 from psycopg.pq import TransactionStatus
+from psycopg.rows import dict_row
 
 from app.config import settings
 from app.db.connection import get_connection
-from app.execution.insert_builder import InsertStatement, build_insert
+from app.execution.insert_builder import InsertStatement, bind_value, build_insert
 from app.execution.query_runner import InsertExecutionError, execute_insert
 from app.inspector.catalog import get_columns
 from app.semantic.embeddings import EmbeddingUnavailableError, embed
 from app.semantic.vector_store import search_similar
-from app.validation.allowlist import check_insert, insert_columns
+from app.validation.allowlist import check_insert, insert_columns, insert_returns_id
 from app.validation.syntax import check_syntax
 
 logger = logging.getLogger(__name__)
@@ -363,22 +370,19 @@ async def run_healing_loop(
             target_table, payload, pg_error, pg_traceback,
         )
 
-    # ── Step 6: Execute rewritten INSERT ─────────────────────────────────────
-    rewritten_stmt = InsertStatement(
-        sql=rewritten_sql,
-        bound_values=list(payload.values()),  # LLM should have used correct cols
-    )
-
-    # Safer: rebuild bound_values from schema column order to match the LLM SQL.
-    try:
-        rebuilt_stmt = await _rebuild_statement_from_sql(
-            rewritten_sql, target_table, payload, conn
+    if not insert_returns_id(rewritten_sql):
+        logger.warning("run_healing_loop: rewritten SQL does not end with RETURNING id")
+        heal_attempts += 1
+        return _maybe_dlq(
+            heal_attempts, max_retries, rewritten_sql, rag_dicts,
+            target_table, payload, pg_error, pg_traceback,
         )
-    except Exception:
-        rebuilt_stmt = rewritten_stmt
+
+    # ── Step 6: Execute rewritten INSERT ─────────────────────────────────────
+    stmt = await _rebuild_statement_from_sql(rewritten_sql, target_table, payload, conn)
 
     try:
-        inserted_id = await execute_insert(rebuilt_stmt, conn)
+        inserted_id = await _execute_rewrite(stmt, target_table, payload, conn)
         logger.info(
             "run_healing_loop: healing succeeded on attempt %d — id=%s",
             heal_attempts + 1, inserted_id,
@@ -480,11 +484,155 @@ async def _rebuild_statement_from_sql(
     """
     try:
         return InsertStatement(
-            sql=sql, bound_values=[payload.get(c) for c in insert_columns(sql)]
+            sql=sql, bound_values=[bind_value(payload.get(c)) for c in insert_columns(sql)]
         )
     except Exception:
         # Fallback: rebuild entirely from information_schema
         return await build_insert(table_name, payload, conn)
+
+
+# ── Did the rewrite keep the data? ────────────────────────────────────────────
+
+# Type OID of char(n), which PostgreSQL pads with spaces.
+_BPCHAR_OID = 1042
+
+# The spellings PostgreSQL reads as a boolean.
+_BOOLEAN_TEXT = {
+    True: frozenset({"t", "true", "y", "yes", "on", "1"}),
+    False: frozenset({"f", "false", "n", "no", "off", "0"}),
+}
+
+
+async def _execute_rewrite(
+    stmt: InsertStatement, table_name: str, payload: dict, conn: AsyncConnection
+) -> int:
+    """Run a healed INSERT and keep it only if the row holds every payload value.
+
+    The statement is LLM-written.  One that renames, omits, replaces or narrows a column
+    is accepted by PostgreSQL and stores NULL or something else, so the row is read back
+    inside the same savepoint and rolled back unless each non-null payload value is in
+    the column named after its key.
+
+    Raises:
+        InsertExecutionError: the INSERT failed, or a value was not stored.
+    """
+    async with conn.transaction():
+        row_id = await execute_insert(stmt, conn)
+        lost = await _values_not_stored(table_name, row_id, payload, conn)
+        if lost:
+            message = (
+                "Healed INSERT did not store the payload value of column(s): "
+                f"{', '.join(lost)}"
+            )
+            logger.warning("_execute_rewrite: rolling back id=%s — %s", row_id, message)
+            raise InsertExecutionError(message=message, pg_error_message=message)
+    return row_id
+
+
+async def _values_not_stored(
+    table_name: str, row_id: int, payload: dict, conn: AsyncConnection
+) -> list[str]:
+    """The payload keys whose non-null value row *row_id* does not hold."""
+    expected = {key: value for key, value in payload.items() if value is not None}
+    query = sql.SQL("SELECT * FROM {} WHERE id = %s").format(
+        sql.Identifier("public", table_name)
+    )
+    try:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(query, (row_id,))
+            rows = await cur.fetchall()
+            padded = {c.name for c in cur.description if c.type_code == _BPCHAR_OID}
+    except psycopg.Error as exc:
+        message = f"Could not read the healed row back: {type(exc).__name__}"
+        raise InsertExecutionError(message=message, pg_error_message=message) from exc
+
+    if len(rows) != 1:                      # cannot tell which row is ours
+        return sorted(expected)
+    stored = {
+        key: value.rstrip(" ") if key in padded and value is not None else value
+        for key, value in rows[0].items()
+    }
+    return sorted(k for k, v in expected.items() if not _same_value(v, stored.get(k)))
+
+
+def _same_value(sent: object, stored: object) -> bool:
+    """True if the column value *stored* is the JSON value *sent*, with nothing lost.
+
+    The column may have another type (a string cast to a number or a timestamp), so
+    *sent* is read as that type.  Anything that cannot be shown equal is not equal.
+    """
+    if stored is None:
+        return False
+    try:
+        if isinstance(sent, (dict, list)):
+            return _same_json(sent, json.loads(stored) if isinstance(stored, str) else stored)
+        if isinstance(sent, bool):
+            if isinstance(stored, str):
+                return stored.lower() in _BOOLEAN_TEXT[sent]
+            return stored == sent
+        if isinstance(sent, (int, float)):
+            if isinstance(stored, datetime):        # to_timestamp(epoch seconds)
+                return stored.tzinfo is not None and stored.timestamp() == sent
+            if isinstance(stored, str):
+                stored = Decimal(stored)
+            return _same_number(sent, stored)
+        return _same_as_text(str(sent), stored)
+    except (ValueError, TypeError, ArithmeticError):
+        return False
+
+
+def _same_as_text(sent: str, stored: object) -> bool:
+    """``_same_value`` for a payload string."""
+    text = sent.strip()
+    if isinstance(stored, str):
+        return stored == sent
+    if isinstance(stored, bool):
+        return text.lower() in _BOOLEAN_TEXT[stored]
+    if isinstance(stored, (int, float, Decimal)):
+        return _same_number(Decimal(text), stored)
+    if isinstance(stored, datetime):
+        parsed = datetime.fromisoformat(text)
+        if stored.tzinfo is None:           # the column drops the offset: only UTC is safe
+            if parsed.utcoffset():
+                return False
+            return parsed.replace(tzinfo=None) == stored
+        return parsed.replace(tzinfo=parsed.tzinfo or stored.tzinfo) == stored
+    if isinstance(stored, date):
+        return date.fromisoformat(text) == stored       # rejects a time of day
+    if isinstance(stored, time):
+        return time.fromisoformat(text) == stored
+    if isinstance(stored, UUID):
+        return UUID(text) == stored
+    if isinstance(stored, (dict, list)):
+        return _same_json(json.loads(sent), stored)
+    return str(stored) == sent
+
+
+def _same_number(sent: object, stored: object) -> bool:
+    """Exact equality: ``repr`` keeps every digit of a float."""
+    a, b = (
+        Decimal(repr(n)) if isinstance(n, float) else Decimal(n) for n in (sent, stored)
+    )
+    return a == b or (a.is_nan() and b.is_nan())
+
+
+def _same_json(sent: object, stored: object) -> bool:
+    """``==`` for JSON values, except that ``true`` is not ``1``."""
+    if isinstance(sent, dict):
+        return (
+            isinstance(stored, dict) and sent.keys() == stored.keys()
+            and all(_same_json(v, stored[k]) for k, v in sent.items())
+        )
+    if isinstance(sent, list):
+        return (
+            isinstance(stored, list) and len(sent) == len(stored)
+            and all(map(_same_json, sent, stored))
+        )
+    if isinstance(sent, bool) or isinstance(stored, bool):
+        return sent is stored
+    if isinstance(sent, (int, float)) and isinstance(stored, (int, float)):
+        return _same_number(sent, stored)
+    return sent == stored
 
 
 async def bypass_to_dlq(

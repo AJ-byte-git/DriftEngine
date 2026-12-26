@@ -13,12 +13,18 @@ Postgres: etl_test (localhost:5433).  Redis: DB 15 on localhost:6380.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
+from app.agent import llm_agent
 from app.cache import get_redis
+from app.config import settings
 from app.db.identifiers import RESERVED_WORDS
+from app.execution.insert_builder import InsertStatement, bind_value
+from app.execution.query_runner import InsertExecutionError
 from app.graph.nodes import ddl_node as ddl_node_mod
+from app.healing.loop import _execute_rewrite
 from app.ingestion import schema_normalizer
 from app.ingestion.errors import PayloadValidationError
 from app.ingestion.models import NormalizedPayload
@@ -123,3 +129,166 @@ class TestReservedWords:
         assert await _query(
             f"SELECT name, value, position, timestamp, users FROM {table}"
         ) == [("a", "b", 1, "c", "d")]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 3 — a healed INSERT must carry every value into its own column
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# ``must`` is sent as null, so the first INSERT binds NULL to it and fails (23502).
+# The right rewrite leaves it out; its default then applies.
+_PAYLOAD = {
+    "amount": 2000, "note": "hello", "meta": {"a": [1, True]},
+    "seen_at": "2026-01-02T03:04:05+05:30", "must": None,
+}
+_GOOD_COLUMNS = "amount, note, meta, seen_at"
+
+
+async def _make_healing_table(name: str) -> None:
+    await _query(
+        f"CREATE TABLE {name} (id BIGSERIAL PRIMARY KEY, "
+        "ingested_at TIMESTAMPTZ DEFAULT now(), amount BIGINT, amount_text TEXT, "
+        "note TEXT, meta JSONB, seen_at TIMESTAMPTZ, must TEXT NOT NULL DEFAULT 'd')")
+
+
+async def _heal(client, monkeypatch, table: str, rewrite: str, payload: dict = _PAYLOAD):
+    """Post *payload*; every healing attempt answers *rewrite*.  (response, LLM mock)"""
+    llm = AsyncMock(return_value=rewrite.format(t=table))
+    monkeypatch.setattr(llm_agent, "generate_self_heal_sql", llm)
+    r = await client.post("/ingest/sync", json={"table": table, "payload": payload})
+    return r.json(), llm
+
+
+async def _dlq(table: str) -> list[tuple]:
+    return await _query(
+        "SELECT failure_reason, retry_count, raw_payload FROM dlq_ingestion_failures "
+        "WHERE target_table = %s", table)
+
+
+class TestHealedInsertKeepsEveryValue:
+
+    @pytest.mark.parametrize("rewrite", [
+        # renames a column
+        "INSERT INTO {t} (amount_text, note, meta, seen_at) VALUES (%s, %s, %s, %s) RETURNING id",
+        # omits one
+        "INSERT INTO {t} (amount, note, meta) VALUES (%s, %s, %s) RETURNING id",
+        # replaces a value
+        "INSERT INTO {t} (" + _GOOD_COLUMNS + ") VALUES (%s + 1, %s, %s, %s) RETURNING id",
+        "INSERT INTO {t} (" + _GOOD_COLUMNS + ") VALUES (%s, upper(%s), %s, %s) RETURNING id",
+        "INSERT INTO {t} (" + _GOOD_COLUMNS + ") VALUES (%s, %s || 'x', %s, %s) RETURNING id",
+        # narrows it
+        "INSERT INTO {t} (" + _GOOD_COLUMNS + ") "
+        "VALUES (%s, %s::varchar(2), %s, %s) RETURNING id",
+        "INSERT INTO {t} (" + _GOOD_COLUMNS + ") VALUES (%s, %s, %s, %s::date) RETURNING id",
+        # moves a value to the neighbouring column (note's %s is the second one)
+        "INSERT INTO {t} (amount_text, note, amount, meta, seen_at) "
+        "VALUES (coalesce(%s, %s), 'x', %s, %s, %s) RETURNING id",
+        # hides which row was written
+        "INSERT INTO {t} (" + _GOOD_COLUMNS + ") VALUES (%s, %s, %s, %s) RETURNING 1",
+        "INSERT INTO {t} (" + _GOOD_COLUMNS + ") VALUES (%s, %s, %s, %s)",
+    ])
+    async def test_lossy_rewrite_is_dead_lettered(self, table, client, monkeypatch, rewrite):
+        await _make_healing_table(table)
+        body, llm = await _heal(client, monkeypatch, table, rewrite)
+        assert body["terminal_status"] == "DLQ", body["terminal_reason"]
+        assert llm.await_count == settings.self_heal_max_retries
+        assert await _query(f"SELECT count(*) FROM {table}") == [(0,)]
+        assert await _dlq(table) == [
+            ("MAX_RETRIES_EXCEEDED", settings.self_heal_max_retries, _PAYLOAD)]
+
+    @pytest.mark.parametrize("values", [
+        "%s, %s, %s, %s",
+        "%s::bigint, %s::text, %s::jsonb, %s::timestamptz",
+        "CAST(%s AS numeric), btrim(%s), %s, %s",
+    ])
+    async def test_a_legitimate_fix_still_succeeds(self, table, client, monkeypatch, values):
+        await _make_healing_table(table)
+        body, llm = await _heal(
+            client, monkeypatch, table,
+            "INSERT INTO {t} (" + _GOOD_COLUMNS + f") VALUES ({values}) RETURNING id")
+        assert body["terminal_status"] == "SUCCESS", body["terminal_reason"]
+        assert llm.await_count == 1
+        assert await _query(
+            f"SELECT amount, note, meta, seen_at = '2026-01-01T21:34:05Z', must FROM {table}"
+        ) == [(2000, "hello", {"a": [1, True]}, True, "d")]
+        assert await _dlq(table) == []
+
+    async def test_a_later_attempt_can_succeed(self, table, client, monkeypatch):
+        await _make_healing_table(table)
+        good = (f"INSERT INTO {table} ({_GOOD_COLUMNS}) VALUES (%s, %s, %s, %s) "
+                "RETURNING id")
+        llm = AsyncMock(side_effect=[
+            f"INSERT INTO {table} (note) VALUES (%s) RETURNING id", good])
+        monkeypatch.setattr(llm_agent, "generate_self_heal_sql", llm)
+        r = await client.post("/ingest/sync", json={"table": table, "payload": _PAYLOAD})
+        assert r.json()["terminal_status"] == "SUCCESS", r.json()["terminal_reason"]
+        assert await _query(f"SELECT amount, note FROM {table}") == [(2000, "hello")]
+
+    async def test_type_conflict_value_is_not_dropped_for_a_shadow_column(
+        self, table, client, monkeypatch,
+    ):
+        """It used to store NULL in the shadow column and report SUCCESS."""
+        await _query(f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, "
+                     "ingested_at TIMESTAMPTZ DEFAULT now(), amount BIGINT)")
+        monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
+            return_value=f"ALTER TABLE {table} ADD COLUMN amount_shadow TEXT"))
+        body, _ = await _heal(
+            client, monkeypatch, table,
+            "INSERT INTO {t} (amount_shadow) VALUES (%s) RETURNING id", {"amount": "12 USD"})
+        assert body["terminal_status"] == "DLQ", body["terminal_reason"]
+        assert await _query(f"SELECT count(*) FROM {table}") == [(0,)]
+        assert [r[2] for r in await _dlq(table)] == [{"amount": "12 USD"}]
+
+
+@pytest.mark.parametrize("column_type,expression,value,kept", [
+    ("bigint", "%s", "42", True),
+    ("bigint", "%s::bigint", 1.7, False),
+    ("integer", "%s", 1.7, False),
+    ("numeric(18,4)", "%s", 19.99, True),
+    ("numeric(18,4)", "%s", "19.990", True),
+    ("numeric(18,4)", "%s", 1.23456, False),
+    ("numeric(18,4)", "%s::numeric", "1.23456", False),
+    ("numeric", "%s", 9007199254740993, True),
+    ("double precision", "%s", 9007199254740993, False),
+    ("double precision", "%s", 0.1, True),
+    ("real", "%s", 0.123456789, False),
+    ("text", "%s", 100.0, True),
+    ("text", "%s", 42, True),
+    ("text", "%s", True, True),
+    ("text", "%s", {"a": [1.5, None]}, True),
+    ("text", "%s::char", "hello", False),
+    ("varchar(3)", "%s::text::varchar(3)", "hello", False),
+    ("char(8)", "%s", "ab", True),
+    ("boolean", "%s", "yes", True),
+    ("boolean", "%s::boolean", "off", True),
+    ("boolean", "NOT %s::boolean", "off", False),
+    ("integer", "%s::boolean::integer", True, True),
+    ("jsonb", "%s", {"a": 1.0, "b": [True]}, True),
+    ("jsonb", "%s::jsonb", '{"a": 1}', True),
+    ("jsonb", "to_jsonb(%s::text)", "plain", True),
+    ("jsonb", "replace(%s, 'true', '1')::jsonb", {"a": True}, False),
+    ("timestamptz", "%s", "2026-01-02T03:04:05.123456Z", True),
+    ("timestamptz", "%s::date", "2026-01-02T03:04:05Z", False),
+    ("timestamptz", "to_timestamp(%s)", 1767323045, True),
+    ("timestamp", "%s", "2026-01-02T03:04:05Z", True),
+    ("timestamp", "%s", "2026-01-02T03:04:05+05:30", False),
+    ("date", "%s", "2026-01-02", True),
+    ("date", "%s", "2026-01-02T03:04:05Z", False),
+    ("time", "%s", "03:04:05", True),
+    ("uuid", "%s::uuid", "6F9619FF-8B86-D011-B42D-00C04FC964FF", True),
+    ("text", "coalesce(%s, 'x')", "", True),
+    ("text", "nullif(%s, '')", "", False),
+    ("text", "DEFAULT", "lost", False),
+])
+async def test_read_back_compares_real_column_types(db_conn, column_type, expression, value, kept):
+    name = f"rb_{uuid4().hex[:10]}"
+    await db_conn.execute(f"CREATE TABLE {name} (id BIGSERIAL PRIMARY KEY, v {column_type})")
+    params = [bind_value(value)] if "%s" in expression else []
+    stmt = InsertStatement(f"INSERT INTO {name} (v) VALUES ({expression}) RETURNING id", params)
+    if kept:
+        await _execute_rewrite(stmt, name, {"v": value}, db_conn)
+    else:
+        with pytest.raises(InsertExecutionError):
+            await _execute_rewrite(stmt, name, {"v": value}, db_conn)
+    cur = await db_conn.execute(f"SELECT count(*) FROM {name}")     # rolled back unless kept
+    assert await cur.fetchone() == (1 if kept else 0,)

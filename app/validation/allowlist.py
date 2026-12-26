@@ -272,6 +272,14 @@ def check_insert(sql: str, table: str | None = None) -> ValidationResult:
     return _result(check)
 
 
+def insert_returns_id(sql: str) -> bool:
+    """Is ``id`` the first thing an INSERT that has passed ``check_insert`` returns?"""
+    returning = get_parse_tree(sql)[0].stmt.returningList
+    if not returning or _kind(returning[0].val) != "ColumnRef":
+        return False
+    return getattr(returning[0].val.fields[-1], "sval", None) == "id"
+
+
 def insert_columns(sql: str) -> list[str]:
     """Column names of an INSERT that has passed ``check_insert``."""
     return _inspect(sql)[2]
