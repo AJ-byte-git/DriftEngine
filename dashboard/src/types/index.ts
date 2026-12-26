@@ -213,6 +213,7 @@ export interface JobRecord {
   completed_at: string | null
   worker_id: string | null
   attempt: number | null // above 1 after DB_UNAVAILABLE; null once Redis forgot the job
+  max_attempts: number // CRASHED once this many attempts failed
   current_node: string | null // only while RUNNING
   nodes: JobNode[] // in execution order; empty once Redis forgot the job
   result: IngestResponse | null
