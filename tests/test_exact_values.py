@@ -145,6 +145,18 @@ class TestNameRulesEndToEnd:
             f"SELECT {', '.join(payload)} FROM {table}") == [tuple(payload.values())]
         no_heal.assert_not_awaited()
 
+    async def test_a_whole_number_can_follow_a_fraction(self, table, client, no_heal):
+        """line_total 49.99 makes a double precision column; 50 is not a conflict."""
+        for value in (49.99, 50, 51):
+            body = await _send(client, table, {"line_total": value})
+            assert body["terminal_status"] == "SUCCESS", body["terminal_reason"]
+        assert await _types(table) == {"line_total": "double precision"}
+        assert await _query(f"SELECT line_total FROM {table} ORDER BY id") == [
+            (49.99,), (50.0,), (51.0,)]
+
+        body = await _send(client, table, {"line_total": 2**53 + 1})    # not exact
+        assert body["terminal_reason"].startswith("DLQ bypass: VALUE_NOT_KEPT")
+
     async def test_a_fitting_value_still_gets_the_rule_type(self, table, client, no_heal):
         body = await _send(client, table, {
             "line_total": 50, "mrr_amount": 4999.99, "created_at": "2026-01-02T03:04:05Z"})

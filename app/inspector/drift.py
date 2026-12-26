@@ -244,8 +244,9 @@ def classify_drift(
     existing_norm = _normalise_pg_type(existing_col.data_type)
     inferred_norm = _normalise_pg_type(inferred)
 
-    # Exact match (case-insensitive) — no drift.
-    if existing_norm == inferred_norm:
+    # Exact match (case-insensitive) — no drift.  A whole number also fits a double
+    # precision column; the INSERT read-back catches one too large to be exact.
+    if existing_norm == inferred_norm or (existing_norm, inferred) == ("double precision", "BIGINT"):
         return DriftItem(
             column_name=column_name,
             drift_type=DriftType.NO_DRIFT,
