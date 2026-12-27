@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 
 from app.cli import db as cli_db_module
 from app.cli.main import app
+from app.cli.output import print_error, set_json_errors
 from app.cli.util import fmt_age, fmt_duration, truncate_lines, validate_table_name, CliError
 from app.config import settings
 from tests.conftest import TEST_DSN, TEST_REDIS_URL
@@ -211,6 +212,21 @@ class TestHelpers:
         assert truncate_lines("a\nb\nc\nd\ne", 3) == ("a\nb\nc", 2)
         assert truncate_lines("a\nb", 3) == ("a\nb", 0)
         assert truncate_lines(None, 3) == ("", 0)
+
+
+class TestPrintError:
+    @pytest.mark.parametrize("message", [
+        "Payload key 'a[b]' is not safe",
+        "Payload key 'a[/b]' is not safe",      # was a MarkupError traceback
+        "value :smile: [bold]x[/bold]",
+        "must match [A-Za-z_][A-Za-z0-9_]{0,62} " + "and a long tail " * 8,
+    ])
+    def test_message_is_printed_literally(self, capsys, message):
+        set_json_errors(False)
+        with pytest.raises(SystemExit) as exc:
+            print_error(message)
+        assert exc.value.code == 1
+        assert f"Error: {message}" in capsys.readouterr().err
 
 
 # ── Read-only pool ───────────────────────────────────────────────────────────

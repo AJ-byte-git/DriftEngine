@@ -77,6 +77,9 @@ def print_json(data: Any) -> None:
 def print_error(message: str, exit_code: int = 1) -> None:
     """Print the error to stderr and exit.
 
+    The message is printed literally: it can quote the user's own keys or an API's
+    ``detail``, where ``[...]`` is text, not rich markup.
+
     Styled text normally; with --json (``set_json_errors(True)``) a single
     ``{"error": "<message>"}`` object, as cli-spec.md §6 requires.
     """
@@ -84,7 +87,8 @@ def print_error(message: str, exit_code: int = 1) -> None:
         sys.stderr.write(json.dumps({"error": message}) + "\n")
         sys.stderr.flush()
     else:
-        err_console.print(f"\n  Error: {message}\n")
+        # soft_wrap: no inserted line breaks, so a command in the message can be copied.
+        err_console.print(f"\n  Error: {message}\n", markup=False, emoji=False, soft_wrap=True)
     sys.exit(exit_code)
 
 
