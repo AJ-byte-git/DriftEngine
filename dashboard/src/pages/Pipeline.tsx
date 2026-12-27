@@ -54,6 +54,7 @@ interface PipelineState {
   visitedNodeIds: string[]
   detailPanelNodeId: string | null // opened by clicking a node
   panelFollowsStep: boolean // opened by Play / Step / tracking; wins over detailPanelNodeId
+  detailRequest: number // bumped when the user opens a node, so the panel takes the focus
   followRequest: number // bumped by Play / Step, so the camera checks again
   selectedScenario: Scenario
 }
@@ -84,6 +85,7 @@ const INITIAL_STATE: PipelineState = {
   visitedNodeIds: [],
   detailPanelNodeId: null,
   panelFollowsStep: false,
+  detailRequest: 0,
   followRequest: 0,
   selectedScenario: 'flat_json',
 }
@@ -155,7 +157,12 @@ function pipelineReducer(state: PipelineState, action: PipelineAction): Pipeline
     case 'DESELECT':
       return { ...state, selectedNodeId: null, selectedEdgeId: null }
     case 'OPEN_DETAIL':
-      return { ...state, detailPanelNodeId: action.nodeId, panelFollowsStep: false }
+      return {
+        ...state,
+        detailPanelNodeId: action.nodeId,
+        panelFollowsStep: false,
+        detailRequest: state.detailRequest + 1,
+      }
     case 'CLOSE_DETAIL':
       return { ...state, detailPanelNodeId: null, panelFollowsStep: false }
     case 'SET_SCENARIO':
@@ -395,6 +402,7 @@ export default function Pipeline(): JSX.Element {
           </ReactFlow>
           <DetailPanel
             nodeId={panelNodeId}
+            focusRequest={state.detailRequest}
             step={step}
             stepNumber={currentStep}
             endedJob={jobView && panelNodeId === jobView.focusNodeId ? finishedJob : null}

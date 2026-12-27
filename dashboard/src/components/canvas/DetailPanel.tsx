@@ -1,8 +1,9 @@
 import { X } from 'lucide-react'
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { NODE_DETAILS } from '../../data/pipeline-details'
 import { LAYER_LABELS, PIPELINE_NODES } from '../../data/pipeline-layout'
+import { useDialogFocus } from '../../hooks/useDialogFocus'
 import type { BuildStatus, JobRecord, ScenarioStep } from '../../types'
 import JobStatusBadge from '../JobStatusBadge'
 import { resolveCanvasIcon } from './icons'
@@ -12,6 +13,8 @@ export const DETAIL_PANEL_WIDTH = 320
 
 interface DetailPanelProps {
   nodeId: string | null
+  /** Changes when the user opens a node: the panel then takes the focus. */
+  focusRequest: number
   /** The simulation step being shown, or null outside a simulation. */
   step: ScenarioStep | null
   stepNumber: number
@@ -36,9 +39,11 @@ const BADGE = 'rounded border px-2 text-xs'
  * Node information, sliding in over the right edge of the canvas (it does not
  * push the canvas). Hidden while `nodeId` is null. During a simulation it also
  * shows the current step's note, and on a tracked job's last node the outcome.
+ * A non-modal dialog: the canvas stays usable beside it.
  */
 export default function DetailPanel({
   nodeId,
+  focusRequest,
   step,
   stepNumber,
   endedJob,
@@ -53,11 +58,28 @@ export default function DetailPanel({
   const Icon = node ? resolveCanvasIcon(node.data.icon) : null
   const open = nodeId !== null
 
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const nodeElement = useCallback(
+    () => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${shownId}"]`),
+    [shownId],
+  )
+  const dialog = useDialogFocus({
+    open,
+    request: focusRequest,
+    initialRef: closeRef,
+    fallback: nodeElement,
+  })
+
   return (
-    <aside
+    <div
+      {...dialog}
+      role="dialog"
       aria-label="Node details"
-      className={`absolute inset-y-0 right-0 z-10 w-80 overflow-y-auto border-l border-[var(--c-border)] bg-[var(--c-bg-surface)] transition-[transform,visibility] duration-200 ease-out motion-reduce:transition-none ${
-        open ? 'visible translate-x-0' : 'invisible translate-x-full'
+      // Visibility is only transitioned on the way out, so the focus can move in at once.
+      className={`absolute inset-y-0 right-0 z-10 w-80 overflow-y-auto border-l border-[var(--c-border)] bg-[var(--c-bg-surface)] duration-200 ease-out motion-reduce:transition-none ${
+        open
+          ? 'visible translate-x-0 transition-transform'
+          : 'invisible translate-x-full transition-[transform,visibility]'
       }`}
     >
       {node && detail && Icon ? (
@@ -65,6 +87,7 @@ export default function DetailPanel({
           <div className="flex items-start justify-between gap-3">
             <Icon size={32} className="text-[var(--c-text-secondary)]" aria-hidden="true" />
             <button
+              ref={closeRef}
               type="button"
               onClick={onClose}
               aria-label="Close details"
@@ -140,6 +163,6 @@ export default function DetailPanel({
           </section>
         </div>
       ) : null}
-    </aside>
+    </div>
   )
 }
