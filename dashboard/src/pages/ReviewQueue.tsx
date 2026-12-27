@@ -45,6 +45,7 @@ interface ModalState {
   action: ReviewAction
   id: number
   description: string
+  unrun?: boolean
 }
 
 // ── Paginator component ───────────────────────────────────────────────────────
@@ -259,6 +260,7 @@ export default function ReviewQueue() {
                         setModal({
                           type: 'migration', action: 'reject',
                           id: m.id, description: m.ddl_statement,
+                          unrun: m.approvable === false,
                         })
                       }
                     />
@@ -331,6 +333,7 @@ export default function ReviewQueue() {
         <ReviewModal
           action={modal.action}
           description={modal.description}
+          unrun={modal.unrun}
           onConfirm={handleConfirm}
           onCancel={() => setModal(null)}
           loading={submitting}

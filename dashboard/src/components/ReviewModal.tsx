@@ -19,6 +19,8 @@ export type ReviewAction = 'approve' | 'reject' | 'resolve'
 interface ReviewModalProps {
   action: ReviewAction
   description: string
+  /** A change that never ran: rejecting it is remembered for its column. */
+  unrun?: boolean
   onConfirm: (reviewerName: string) => void
   onCancel: () => void
   loading?: boolean
@@ -51,6 +53,7 @@ const CONFIG: Record<
 export default function ReviewModal({
   action,
   description,
+  unrun = false,
   onConfirm,
   onCancel,
   loading = false,
@@ -129,8 +132,9 @@ export default function ReviewModal({
           {action === 'reject' && (
             <p className="text-xs text-amber-400 bg-amber-950/30 border border-amber-900
                            rounded-lg px-3 py-2">
-              ⚠ This records the rejection but does not auto-rollback the schema.
-              Manual DDL remediation may be required.
+              {unrun
+                ? '⚠ Rejecting is permanent for this column: no change will be proposed for it again, and this cannot be undone here. Payloads that conflict with it will keep going to the dead-letter queue.'
+                : '⚠ This records the rejection but does not auto-rollback the schema. Manual DDL remediation may be required.'}
             </p>
           )}
 
