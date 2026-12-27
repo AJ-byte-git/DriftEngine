@@ -194,6 +194,16 @@ _REPLAY_HEADER_DOC = {
     }
 }
 
+# /ingest/sync only: the result body has no job id (POST /ingest has it in its body).
+JOB_ID_HEADER = "X-Job-ID"
+
+_JOB_ID_HEADER_DOC = {
+    JOB_ID_HEADER: {
+        "description": "Id of the job this response is about: `GET /jobs/{job_id}`.",
+        "schema": {"type": "string"},
+    }
+}
+
 # Responses of both ingest routes.
 _GATEWAY_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: {
@@ -424,7 +434,10 @@ async def ingest(
         "result.  For development and demos.\n\n" + _GATEWAY_DESCRIPTION
     ),
     responses={
-        200: {"description": "Processed (see `terminal_status`).", "headers": _REPLAY_HEADER_DOC},
+        200: {
+            "description": "Processed (see `terminal_status`).",
+            "headers": {**_REPLAY_HEADER_DOC, **_JOB_ID_HEADER_DOC},
+        },
         **_GATEWAY_RESPONSES,
         500: {"model": JobErrorResponse, "description": "The job CRASHED without an outcome."},
         504: {
@@ -444,7 +457,9 @@ async def ingest_sync(
     if isinstance(enqueued, JSONResponse):
         return enqueued
     job_id, replayed = enqueued
-    headers = {REPLAY_HEADER: "true"} if replayed else None
+    headers = {JOB_ID_HEADER: job_id}
+    if replayed:
+        headers[REPLAY_HEADER] = "true"
 
     timeout_s = settings.ingest_sync_timeout_s
     job = await wait_for_job(job_id, timeout_s)
