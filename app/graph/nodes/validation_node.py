@@ -3,16 +3,21 @@ app/graph/nodes/validation_node.py
 ────────────────────────────────────
 LangGraph node wrapper for ValidationAgent.
 
-Reads from state : ddl_proposal, target_table, drift_report
-Writes to state  : validation_result
+Reads from state : ddl_proposal, target_table, drift_report, payload
+Writes to state  : validation_result; terminal_status and terminal_reason on a failure
 
 Three-stage gate — short-circuits on first failure:
   1. Syntax check  (syntax.py): exactly one statement
   2. Allowlist     (allowlist.py): a permitted statement, for this table and column
   3. Schema diff   (schema_diff.py) — skipped for INSERT rewrites from HealingAgent
 
+A failed proposal is neither run nor recorded.  One for a TYPE_CONFLICT
+(requires_human_review) also dead-letters the payload: terminal_status DLQ, failure_reason
+TYPE_CONFLICT.  Any other ends in PENDING_REVIEW.
+
 Rules:
-- ValidationAgent has no knowledge of LLM, DLQ, or schema_migration_log.
+- ValidationAgent has no knowledge of LLM or schema_migration_log.  It reaches the DLQ only
+  through app.healing.loop.dead_letter.
 - Returns ValidationResult — never raises exceptions out of this node.
 - Schema diff skipped when all proposals contain INSERT statements
   (i.e. HealingAgent rewrite path).
@@ -22,13 +27,43 @@ Rules:
 
 import logging
 
+from app.agent.rule_engine import DDLProposal
 from app.db.connection import get_connection
 from app.graph.state import GraphState
+from app.healing.loop import dead_letter
 from app.validation.allowlist import check_ddl_target, check_insert
 from app.validation.schema_diff import check_schema_diff
 from app.validation.syntax import ValidationResult, check_syntax
 
 logger = logging.getLogger(__name__)
+
+
+async def _refused(
+    state: GraphState, proposal: DDLProposal, result: ValidationResult
+) -> GraphState:
+    """The terminal state for a *proposal* that failed validation.  Never raises."""
+    logger.info(
+        "validation_node: %s failed for %s.%s — %s", result.failure_stage,
+        proposal.target_table, proposal.column_name, result.failure_reason,
+    )
+    state = {**state, "validation_result": result}
+    if not proposal.requires_human_review:
+        return {
+            **state,
+            "terminal_status": "PENDING_REVIEW",
+            "terminal_reason": (
+                f"Validation failed ({result.failure_stage}): {result.failure_reason}"
+            ),
+        }
+    reason = state["drift_report"].conflict_reason("The proposed change failed validation")
+    return {
+        **state,
+        **await dead_letter(
+            state["target_table"], state["payload"], "TYPE_CONFLICT",
+            f"{reason} Validation failed ({result.failure_stage}) for "
+            f"{proposal.column_name}: {result.failure_reason}",
+        ),
+    }
 
 
 async def validation_node(state: GraphState) -> GraphState:
@@ -57,16 +92,7 @@ async def validation_node(state: GraphState) -> GraphState:
             # ── Stage 1: Syntax ───────────────────────────────────────────────
             result = check_syntax(sql)
             if not result.passed:
-                logger.info(
-                    "validation_node: SYNTAX failed for %s.%s — %s",
-                    proposal.target_table, proposal.column_name, result.failure_reason,
-                )
-                return {
-                    **state,
-                    "validation_result": result,
-                    "terminal_status": "PENDING_REVIEW",
-                    "terminal_reason": f"Validation failed (SYNTAX): {result.failure_reason}",
-                }
+                return await _refused(state, proposal, result)
 
             # ── Stage 2: Allowlist ────────────────────────────────────────────
             if all_inserts:
@@ -77,16 +103,7 @@ async def validation_node(state: GraphState) -> GraphState:
                     type_change_only=proposal.requires_human_review,
                 )
             if not result.passed:
-                logger.info(
-                    "validation_node: ALLOWLIST failed for %s.%s — %s",
-                    proposal.target_table, proposal.column_name, result.failure_reason,
-                )
-                return {
-                    **state,
-                    "validation_result": result,
-                    "terminal_status": "PENDING_REVIEW",
-                    "terminal_reason": f"Validation failed (ALLOWLIST): {result.failure_reason}",
-                }
+                return await _refused(state, proposal, result)
 
             # ── Stage 3: Schema diff (DDL only) ───────────────────────────────
             if not all_inserts:
@@ -97,16 +114,7 @@ async def validation_node(state: GraphState) -> GraphState:
                     conn=conn,
                 )
                 if not result.passed:
-                    logger.info(
-                        "validation_node: SCHEMA_DIFF failed for %s.%s — %s",
-                        proposal.target_table, proposal.column_name, result.failure_reason,
-                    )
-                    return {
-                        **state,
-                        "validation_result": result,
-                        "terminal_status": "PENDING_REVIEW",
-                        "terminal_reason": f"Validation failed (SCHEMA_DIFF): {result.failure_reason}",
-                    }
+                    return await _refused(state, proposal, result)
 
     logger.info(
         "validation_node: all %d proposals passed validation", len(proposals)

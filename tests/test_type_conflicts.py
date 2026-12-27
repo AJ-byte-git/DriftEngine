@@ -263,21 +263,84 @@ class TestRejection:
         assert llm.await_count == 1
 
 
-class TestUnchangedPaths:
+class TestRefusedProposal:
+    """A conflict proposal that fails validation: dead-lettered, never run or recorded."""
 
     @pytest.mark.parametrize("ddl,stage", [
-        ("DROP TABLE {t}", "ALLOWLIST"), ("not sql", "SYNTAX"),
+        ("not sql", "SYNTAX"),
+        ("DROP TABLE {t}", "ALLOWLIST"),
         ("ALTER TABLE {t} ADD COLUMN amount_text TEXT", "ALLOWLIST"),
         ("ALTER TABLE {t} ADD COLUMN amount TEXT", "ALLOWLIST"),
         ("ALTER TABLE {t} ALTER COLUMN amount TYPE bigint", "SCHEMA_DIFF")])
-    async def test_a_refused_proposal_is_not_recorded(
+    async def test_the_payload_is_dead_lettered(
         self, orders, client, no_heal, monkeypatch, ddl, stage,
     ):
         monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
             return_value=ddl.format(t=orders)))
-        body = await _send(client, orders, {"amount": "pending"})
+        payload = {"amount": "pending", "brand_new": 1}
+        body = await _send(client, orders, payload)
+
+        assert body["terminal_status"] == "DLQ"
+        assert body["terminal_reason"].startswith(
+            "TYPE_CONFLICT: amount is numeric, got TEXT. The proposed change failed "
+            f"validation; nothing was executed. Validation failed ({stage}) for amount: ")
+        assert body["trace_validation"]["passed"] is False
+        assert body["trace_validation"]["failure_stage"] == stage
+        assert body["trace_validation"]["failure_reason"] in body["terminal_reason"]
+        assert body["trace_execution"] is None and body["trace_healing"] is None
+        assert await _types(orders) == ORDERS
+        assert await _query(f"SELECT count(*) FROM {orders}") == [(0,)]
+        assert await _log(orders) == []
+        assert await _dlq(orders) == [("TYPE_CONFLICT", 0, payload, None, False)]
+        kinds = await _query(
+            "SELECT record_type FROM vector_drift_memory WHERE metadata->>'table' = %s",
+            orders)
+        assert sorted({k for (k,) in kinds}) == ["DLQ_RECORD", "DRIFT_EVENT"]
+        no_heal.assert_not_awaited()
+
+    async def test_every_repeat_is_kept(self, orders, client, no_heal, monkeypatch):
+        """Nothing is recorded, so the LLM is asked again."""
+        llm = AsyncMock(return_value=f"ALTER TABLE {orders} ADD COLUMN amount_text TEXT")
+        monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", llm)
+        for value in ("pending", "waived"):
+            assert (await _send(client, orders, {"amount": value}))["terminal_status"] == "DLQ"
+        assert llm.await_count == 2
+        assert [r[2]["amount"] for r in await _dlq(orders)] == ["pending", "waived"]
+
+    async def test_one_refused_of_two_records_neither(
+        self, orders, client, no_heal, monkeypatch,
+    ):
+        monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(side_effect=[
+            f"ALTER TABLE {orders} ALTER COLUMN amount TYPE TEXT",
+            f"ALTER TABLE {orders} ADD COLUMN amount_usd_text TEXT"]))
+        body = await _send(client, orders, {"amount": "x", "amount_usd": "y"})
+        assert body["terminal_status"] == "DLQ"
+        assert "Validation failed (ALLOWLIST) for amount_usd: " in body["terminal_reason"]
+        assert await _types(orders) == ORDERS
+        assert await _log(orders) == []
+        assert [r[0] for r in await _dlq(orders)] == ["TYPE_CONFLICT"]
+
+    async def test_a_rejected_column_is_still_named(
+        self, orders, client, no_heal, monkeypatch,
+    ):
+        await _add_row(orders, "amount", "ROLLED_BACK")
+        monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
+            return_value="not sql"))
+        body = await _send(client, orders, {"amount": "x", "amount_usd": "y"})
+        assert ("A proposed change to amount was rejected. The proposed change failed "
+                "validation; nothing was executed.") in body["terminal_reason"]
+
+
+class TestUnchangedPaths:
+
+    async def test_other_drift_that_fails_validation_still_waits_without_a_dlq_row(
+        self, orders, client, no_heal, monkeypatch,
+    ):
+        monkeypatch.setattr(ddl_node_mod, "generate_nested_ddl", AsyncMock(
+            return_value=f"DROP TABLE {orders}"))
+        body = await _send(client, orders, {"meta": {"a": 1}})
         assert body["terminal_status"] == "PENDING_REVIEW"
-        assert body["terminal_reason"].startswith(f"Validation failed ({stage})")
+        assert body["terminal_reason"].startswith("Validation failed (ALLOWLIST): ")
         assert await _types(orders) == ORDERS
         assert (await _log(orders), await _dlq(orders)) == ([], [])
 

@@ -489,7 +489,7 @@ All vector memory lives in PostgreSQL via the `pgvector` extension.
 - LLM output is raw text — not executed until Validation Layer clears it
 - `requires_human_review: True` for all `TYPE_CONFLICT` proposals: these are never executed, even when valid
 
-An `ALTER COLUMN ... TYPE` runs only if it keeps every value the column can hold (to `TEXT`, `INT` → `BIGINT`, `REAL` → `DOUBLE PRECISION`, a longer `VARCHAR`, ...), and `USING` may only cast the column straight to the new type. Any other type change fails validation: the job ends in `PENDING_REVIEW`, and nothing is logged or dead-lettered.
+An `ALTER COLUMN ... TYPE` runs only if it keeps every value the column can hold (to `TEXT`, `INT` → `BIGINT`, `REAL` → `DOUBLE PRECISION`, a longer `VARCHAR`, ...), and `USING` may only cast the column straight to the new type. Any other type change fails validation and is neither run nor logged. In a type conflict the payload is dead-lettered (see below); otherwise the job ends in `PENDING_REVIEW` without a dead-letter row.
 
 ### Type Conflicts — proposed, never executed
 
@@ -500,6 +500,7 @@ A `TYPE_CONFLICT` is a value that the existing column cannot hold exactly and th
 3. The payload goes to the dead-letter queue with `failure_reason: TYPE_CONFLICT`, and the job ends in `DLQ`. Nothing else in that payload is executed either, such as an `ADD COLUMN` for a new key.
 4. While a proposal for the same table and column is `PENDING_REVIEW`, further conflicts on that column go straight to the dead-letter queue without an LLM call.
 5. Once a proposal is rejected, the column gets no new one: further conflicts on it are dead-lettered without an LLM call, and the `terminal_reason` says that the change was rejected.
+6. A proposal that fails validation (syntax, allowlist or schema diff) is neither run nor recorded. The payload is still dead-lettered as `TYPE_CONFLICT` and the job ends in `DLQ`; `terminal_reason` carries the validation reason. With nothing recorded, the next conflict on the column asks the LLM again.
 
 A review (`PATCH /dashboard/migration/{id}/review`) only changes the log row's `status` and `reviewed_by`; it runs no DDL. Only a `PENDING_REVIEW` row can be reviewed, otherwise the answer is 409.
 
@@ -524,7 +525,7 @@ Three-stage gate — short-circuit on first failure:
 
 Schema diff is skipped for INSERT rewrites from HealingAgent (syntax + allowlist only).
 
-On failure: return `ValidationResult(passed=False, terminal_status="PENDING_REVIEW", terminal_reason=...)`. Do not write to DB. Route to memory → END.
+On failure: the node returns a failed `ValidationResult` with `terminal_status` and `terminal_reason`, and routes to memory → END; nothing is executed. A `TYPE_CONFLICT` proposal ends in `DLQ`, with one dead-letter row (`failure_reason: TYPE_CONFLICT`). Any other ends in `PENDING_REVIEW` and writes nothing to the database.
 
 ---
 
