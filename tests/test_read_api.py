@@ -309,6 +309,36 @@ async def test_drift_summary(seeded, client):
     assert (newest["table"], newest["migrations"]) == (seeded["table"], 3)
 
 
+async def test_drift_summary_does_not_count_a_rejected_proposal(seeded, client):
+    async def add(table, column, drift_type, minutes):
+        await _exec(
+            "INSERT INTO schema_migration_log (applied_at, table_name, column_name, "
+            "ddl_statement, drift_type, status) VALUES (%s, %s, %s, 'x', %s, 'ROLLED_BACK')",
+            datetime.now(timezone.utc) + timedelta(minutes=minutes), table, column,
+            drift_type)
+
+    name, only_rejected = seeded["table"], f"{seeded['table']}_rejected"
+    before = await _get(client, "/metrics/drift-summary")
+    try:
+        await add(name, "amount", "LLM_GENERATED", 2)           # rejected, never ran
+        await add(only_rejected, "amount", "LLM_GENERATED", 3)
+        body = await _get(client, "/metrics/drift-summary")
+        tables = {t["table"]: t for t in body["tables"]}
+        assert only_rejected not in tables
+        assert tables.get(name) == {t["table"]: t for t in before["tables"]}.get(name)
+        # The totals are of log rows; by_status tells the rejected ones apart.
+        assert body["migrations"]["by_status"]["ROLLED_BACK"] == (
+            before["migrations"]["by_status"].get("ROLLED_BACK", 0) + 2)
+
+        # Rolled-back rows whose DDL had run did migrate the table.
+        await add(name, None, "LLM_GENERATED", 4)               # older versions
+        await add(name, "amount", "TYPE_WIDENING", 5)
+        body = await _get(client, "/metrics/drift-summary")
+        assert (body["tables"][0]["table"], body["tables"][0]["migrations"]) == (name, 4)
+    finally:
+        await _exec("DELETE FROM schema_migration_log WHERE table_name = %s", only_rejected)
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Bad parameters, headers, failures
 # ═══════════════════════════════════════════════════════════════════════════════
