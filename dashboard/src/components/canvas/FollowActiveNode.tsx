@@ -4,8 +4,8 @@ import { PIPELINE_NODES } from '../../data/pipeline-layout'
 import { DETAIL_PANEL_WIDTH } from './DetailPanel'
 
 interface FollowActiveNodeProps {
-  nodeId: string | null // the current step's node, or the tracked job's
-  request: number // changes on every Play and Step press
+  nodeId: string | null // the current step's node, the tracked job's, or the focused one
+  request: number // changes on every Play and Step press, or node focus
   panelOpen: boolean
 }
 
@@ -15,9 +15,10 @@ const MARGIN = 8
 const MINIMAP = { width: 315, height: 105 }
 
 /**
- * Pans (never zooms) so that the simulation's or the tracked job's node is visible.
- * It only acts when that node changes or Play / Step is pressed, so the user can
- * pan freely in between. Renders nothing; must be a child of <ReactFlow>.
+ * Pans (never zooms) so that the given node is visible: the simulation's, the tracked
+ * job's, or the one reached with the keyboard. It only acts when `nodeId` or `request`
+ * changes, so the user can pan freely in between. Renders nothing; must be a child of
+ * <ReactFlow>.
  */
 export default function FollowActiveNode({ nodeId, request, panelOpen }: FollowActiveNodeProps): null {
   const { setViewport } = useReactFlow()

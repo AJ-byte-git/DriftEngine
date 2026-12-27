@@ -1,7 +1,7 @@
 import { MiniMap, ReactFlow, ReactFlowProvider } from '@xyflow/react'
 import type { Edge, EdgeTypes, Node, NodeTypes } from '@xyflow/react'
-import { useCallback, useEffect, useMemo, useReducer } from 'react'
-import type { JSX } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react'
+import type { FocusEvent, JSX, KeyboardEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import AgentNode from '../components/canvas/AgentNode'
 import ControlsBar from '../components/canvas/ControlsBar'
@@ -25,6 +25,19 @@ const INITIAL_FIT_VIEW_OPTIONS = {
   padding: 0.02,
 }
 const MINIMAP_STYLE = { background: 'var(--c-bg-surface)', width: 300, height: 90 }
+// React Flow's own node description speaks of moving and deleting, which this canvas has not.
+const NODE_KEY_HELP = 'Press Enter or Space to open the details, Escape to close them.'
+const ARIA_LABELS = {
+  'node.a11yDescription.default': NODE_KEY_HELP,
+  'node.a11yDescription.keyboardDisabled': NODE_KEY_HELP,
+}
+
+/** The canvas node that is the event's own target, not merely around it. */
+function focusedNode(target: EventTarget): HTMLElement | null {
+  return target instanceof HTMLElement && target.classList.contains('react-flow__node')
+    ? target
+    : null
+}
 
 // ── State ───────────────────────────────────────────────────────────────────
 // Simulation, selection and panel. A tracked job is not in here: its id is in the
@@ -174,6 +187,11 @@ function pipelineReducer(state: PipelineState, action: PipelineAction): Pipeline
 /** Pipeline canvas: navigation, selection, simulated runs and live job tracking. */
 export default function Pipeline(): JSX.Element {
   const [state, dispatch] = useReducer(pipelineReducer, INITIAL_STATE)
+  // The last node reached with the keyboard, for the camera to bring into view.
+  const [keyboardFocus, setKeyboardFocus] = useState<{ nodeId: string | null; count: number }>({
+    nodeId: null,
+    count: 0,
+  })
 
   // Stable references: inline objects make React Flow re-create every node/edge.
   const nodeTypes = useMemo<NodeTypes>(
@@ -236,7 +254,11 @@ export default function Pipeline(): JSX.Element {
         n.id === 'healing' && jobView && jobView.healingCount > 0
           ? `×${jobView.healingCount}`
           : undefined
-      return { ...n, data: { ...n.data, visualState: visual, selected, badge } }
+      return {
+        ...n,
+        domAttributes: { ...n.domAttributes, 'aria-pressed': selected },
+        data: { ...n.data, visualState: visual, selected, badge },
+      }
     })
   }, [
     tracking,
@@ -265,6 +287,25 @@ export default function Pipeline(): JSX.Element {
   let trackingText: string | null = null
   if (tracking) trackingText = job && jobView ? describeJob(job, jobView) : 'Loading job…'
 
+  const openNode = (nodeId: string): void => {
+    dispatch({ type: 'SELECT_NODE', nodeId })
+    dispatch({ type: 'OPEN_DETAIL', nodeId })
+  }
+
+  const onCanvasKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const nodeId = focusedNode(event.target)?.dataset.id
+    if (!nodeId || (event.key !== 'Enter' && event.key !== ' ')) return
+    event.preventDefault() // Space would otherwise also click what gets the focus next
+    openNode(nodeId)
+  }
+
+  const onCanvasFocus = (event: FocusEvent<HTMLDivElement>): void => {
+    const node = focusedNode(event.target)
+    if (!node?.matches(':focus-visible')) return // a mouse click must not move the canvas
+    const nodeId = node.dataset.id ?? null
+    setKeyboardFocus(({ count }) => ({ nodeId, count: count + 1 }))
+  }
+
   const clearSelection = useCallback((): void => {
     dispatch({ type: 'DESELECT' })
     dispatch({ type: 'CLOSE_DETAIL' })
@@ -272,7 +313,7 @@ export default function Pipeline(): JSX.Element {
 
   // On the window: a button that becomes disabled drops focus to <body>.
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key === 'Escape') clearSelection()
     }
     window.addEventListener('keydown', onKeyDown)
@@ -318,10 +359,17 @@ export default function Pipeline(): JSX.Element {
             elementsSelectable
             minZoom={0.1}
             attributionPosition="top-left"
-            onNodeClick={(_, node) => {
-              dispatch({ type: 'SELECT_NODE', nodeId: node.id })
-              dispatch({ type: 'OPEN_DETAIL', nodeId: node.id })
-            }}
+            aria-label="DriftEngine pipeline architecture diagram"
+            tabIndex={0}
+            ariaLabelConfig={ARIA_LABELS}
+            // Nodes are Tab stops in data order. Edges are not: React Flow puts all of
+            // them before the first node.
+            edgesFocusable={false}
+            // The camera below does this, and knows about the panel and the MiniMap.
+            autoPanOnNodeFocus={false}
+            onKeyDown={onCanvasKeyDown}
+            onFocus={onCanvasFocus}
+            onNodeClick={(_, node) => openNode(node.id)}
             onEdgeClick={(_, edge) => dispatch({ type: 'SELECT_EDGE', edgeId: edge.id })}
             onPaneClick={clearSelection}
           >
@@ -337,6 +385,11 @@ export default function Pipeline(): JSX.Element {
             <FollowActiveNode
               nodeId={followedNodeId}
               request={state.followRequest}
+              panelOpen={panelNodeId !== null}
+            />
+            <FollowActiveNode
+              nodeId={keyboardFocus.nodeId}
+              request={keyboardFocus.count}
               panelOpen={panelNodeId !== null}
             />
           </ReactFlow>
