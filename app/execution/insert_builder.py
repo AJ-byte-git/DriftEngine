@@ -25,6 +25,7 @@ Correct example:
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 
@@ -49,6 +50,11 @@ class InsertStatement:
     """
     sql: str
     bound_values: list
+
+
+def bind_value(value: object) -> object:
+    """*value* as a query parameter.  psycopg3 does not adapt dict or list to JSONB."""
+    return json.dumps(value) if isinstance(value, (dict, list)) else value
 
 
 # ── Builder ───────────────────────────────────────────────────────────────────
@@ -143,14 +149,7 @@ async def build_insert(
         )
 
     # Build bound_values — None for columns absent from payload.
-    # JSON-serialize dict/list values for JSONB columns (psycopg3 requires
-    # explicit serialization — it does not auto-adapt Python dicts to JSONB).
-    import json as _json  # noqa: PLC0415
-    bound_values = [
-        _json.dumps(payload.get(col)) if isinstance(payload.get(col), (dict, list))
-        else payload.get(col)
-        for col in columns
-    ]
+    bound_values = [bind_value(payload.get(col)) for col in columns]
 
     # Construct the INSERT SQL with positional %s placeholders.
     col_list = ", ".join(columns)

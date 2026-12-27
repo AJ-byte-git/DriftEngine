@@ -6,9 +6,6 @@
 import type { JobRecord, NodeVisualState } from '../types'
 import { PIPELINE_EDGES, PIPELINE_NODES } from './pipeline-layout'
 
-/** settings.job_max_attempts in app/config.py; the API does not return it. */
-const JOB_MAX_ATTEMPTS = 3
-
 const GATEWAY_NODE_IDS = ['source-router', 'rate-limiter', 'idempotency', 'backpressure']
 const QUEUE_NODE_ID = 'redis-stream'
 const REQUEUE_EDGE_ID = 'conn-guard__redis-stream'
@@ -85,7 +82,7 @@ export function deriveJobView(job: JobRecord): JobView {
 /** One line for the controls bar. */
 export function describeJob(job: JobRecord, view: JobView): string {
   const attempt = job.attempt ?? 1
-  const ofMax = `attempt ${attempt} of ${JOB_MAX_ATTEMPTS}`
+  const ofMax = `attempt ${attempt} of ${job.max_attempts}`
   const place = NODE_LABELS.get(view.focusNodeId) ?? view.focusNodeId
 
   switch (job.status) {

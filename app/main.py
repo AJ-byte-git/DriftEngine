@@ -110,6 +110,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+from app.routers.dashboard import router as dashboard_router  # noqa: E402
+from app.routers.jobs_api import JobStatus, router as jobs_router  # noqa: E402
+from app.routers.read_api import (  # noqa: E402
+    DATA_SOURCE_HEADER,
+    REPLICA_LAG_HEADER,
+    router as read_router,
+)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:9999"],
@@ -117,13 +125,14 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["*"],
     # Gateway response headers the dashboard's JS must be able to read cross-origin.
-    expose_headers=["Retry-After", "Idempotent-Replayed"],
+    expose_headers=[
+        "Retry-After", "Idempotent-Replayed", DATA_SOURCE_HEADER, REPLICA_LAG_HEADER,
+    ],
 )
 
-from app.routers.dashboard import router as dashboard_router  # noqa: E402
-from app.routers.jobs_api import JobStatus, router as jobs_router  # noqa: E402
 app.include_router(dashboard_router, prefix="/dashboard", tags=["dashboard"])
 app.include_router(jobs_router, tags=["jobs"])
+app.include_router(read_router, tags=["read"])
 
 
 # ── Request / Response models ─────────────────────────────────────────────────
@@ -136,9 +145,10 @@ class IngestRequest(BaseModel):
 
     Fields:
         table:     Target PostgreSQL table name: ``[A-Za-z_][A-Za-z0-9_]{0,62}``,
-                   lower-cased; system tables are rejected.
+                   lower-cased; system tables and reserved words are rejected.
         payload:   Non-empty JSON object to ingest.  Top-level keys follow the same
-                   rule as ``table`` and are lower-cased; nested keys are not touched.
+                   rule as ``table`` and are lower-cased; ``id``, ``ingested_at`` and
+                   reserved words are rejected.  Nested keys are not touched.
         source_id: Optional source identifier (1-64 chars of ``[A-Za-z0-9_.-]``);
                    the ``X-Source-ID`` header takes precedence.  Default ``"default"``.
     """
@@ -207,8 +217,11 @@ _GATEWAY_RESPONSES: dict[int | str, dict[str, Any]] = {
         "model": ErrorResponse,
         "description": (
             "Missing or invalid `table`, `payload` (must be a non-empty object) or top-level "
-            "payload key; two keys that differ only in case; `table` is a system table; or "
-            "the `X-Idempotency-Key` was already used with a different request."
+            "payload key; a key that appears twice in one JSON object, at any depth; two "
+            "keys that differ only in case; a key named `id` or "
+            "`ingested_at`; a table name or key that is a PostgreSQL reserved word; `table` "
+            "is a system table; or the `X-Idempotency-Key` was already used with a different "
+            "request."
         ),
     },
     429: {
@@ -236,7 +249,15 @@ _GATEWAY_DESCRIPTION = (
     "optionally with `source_id`.  Send it as `Content-Type: application/json`.\n\n"
     "**Names:** `table` and the top-level payload keys must match "
     "`[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`).  "
-    "Keys inside nested objects are stored as sent.\n\n"
+    "PostgreSQL reserved words (`order`, `user`, `left`, ...) are rejected, and so are the "
+    "keys `id` and `ingested_at`, which DriftEngine fills itself.  "
+    "Keys inside nested objects are stored as sent.  "
+    "A key that appears twice in one object, at any depth, is rejected.\n\n"
+    "**Types:** a value that its existing column can hold exactly is stored (`50` or `\"19.99\"` "
+    "in a numeric column).  Any other value of another type is a type conflict: nothing is "
+    "executed, a proposed schema change is recorded for review (`PENDING_REVIEW` in "
+    "`schema_migration_log`), and the payload goes to the dead-letter queue "
+    "(`terminal_status: DLQ`, failure reason `TYPE_CONFLICT`).\n\n"
     "**Headers**\n"
     "- `X-Source-ID` — identifies the sending source (rate limiting, adapter choice). "
     "Falls back to `source_id` in the body, then `default`.\n"

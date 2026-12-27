@@ -189,7 +189,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 1,
       "company_name": "Stackline Analytics",
       "domain": "stacklineanalytics.example",
       "billing_email": "billing@stacklineanalytics.example",
@@ -216,7 +215,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 2,
       "company_name": "Loopkit",
       "domain": "loopkit.example",
       "billing_email": "finance@loopkit.example",
@@ -243,7 +241,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 3,
       "company_name": "Ferrovane Systems GmbH",
       "domain": "ferrovane-systems.example",
       "billing_email": "accounts@ferrovane-systems.example",
@@ -270,7 +267,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 4,
       "company_name": "Meridian Health Tech",
       "domain": "meridianhealth.example",
       "billing_email": "billing@meridianhealth.example",
@@ -297,7 +293,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 5,
       "company_name": "Nuvostra",
       "domain": "nuvostra.example",
       "billing_email": "ops-billing@nuvostra.example",
@@ -327,7 +322,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 1,
       "tenant_id": 1,
       "full_name": "Priya Sundaram",
       "email": "p.sundaram@stacklineanalytics.example",
@@ -349,7 +343,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 8,
       "tenant_id": 2,
       "full_name": "Marcus Osei",
       "email": "marcus@loopkit.example",
@@ -371,7 +364,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 13,
       "tenant_id": 3,
       "full_name": "Elke Hartmann",
       "email": "e.hartmann@ferrovane-systems.example",
@@ -393,7 +385,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 17,
       "tenant_id": 4,
       "full_name": "Sandra Obi",
       "email": "s.obi@meridianhealth.example",
@@ -415,7 +406,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 21,
       "tenant_id": 5,
       "full_name": "Charlotte Finch",
       "email": "c.finch@nuvostra.example",
@@ -442,7 +432,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 1,
       "tenant_id": 1,
       "plan_name": "Enterprise Plus",
       "status": "active",
@@ -466,7 +455,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 2,
       "tenant_id": 2,
       "plan_name": "Growth Monthly",
       "status": "active",
@@ -490,7 +478,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 3,
       "tenant_id": 5,
       "plan_name": "Growth Annual",
       "status": "active",
@@ -514,7 +501,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "events",
     "payload": {
-      "id": 1,
       "user_id": 1,
       "tenant_id": 1,
       "event_type": "user.login",
@@ -535,7 +521,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "invoices",
     "payload": {
-      "id": 1,
       "subscription_id": 1,
       "tenant_id": 1,
       "amount_due": 24000.00,
@@ -596,7 +581,7 @@ sleep 10
 
 ### Sub-phase B1 — Type Widening on Pre-Existing Tables (Payloads 16–19)
 
-### Payload 16 — tenants, website_url widening (TYPE_WIDENING)
+### Payload 16 — tenants, website_url that fits (NO_DRIFT)
 
 ```bash
 curl -s -X POST http://localhost:8000/ingest/sync \
@@ -604,7 +589,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 1,
       "company_name": "Stackline Analytics",
       "domain": "stacklineanalytics.example",
       "billing_email": "billing@stacklineanalytics.example",
@@ -619,7 +603,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `SUCCESS`. `TYPE_WIDENING` on `website_url VARCHAR(100)` → `TEXT`. Rule-based. No LLM.
+**Expected:** `SUCCESS`. `NO_DRIFT`: the URL has 82 characters and fits `website_url VARCHAR(100)`. A column is widened only when it cannot hold the value; payload 35 does that.
 
 **Verify:**
 ```bash
@@ -640,7 +624,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 4,
       "company_name": "Meridian Health Tech",
       "domain": "meridianhealth.example",
       "billing_email": "billing@meridianhealth.example",
@@ -659,7 +642,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ---
 
-### Payload 18 — users, email widening (TYPE_WIDENING)
+### Payload 18 — users, email that fits (NO_DRIFT)
 
 ```bash
 curl -s -X POST http://localhost:8000/ingest/sync \
@@ -667,7 +650,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 99,
       "tenant_id": 1,
       "full_name": "Alexander Bartholomew-Cunningham",
       "email": "alexander.bartholomew-cunningham+saas-notifications@enterprise.stacklineanalytics.example",
@@ -681,9 +663,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `SUCCESS`. `TYPE_WIDENING` on `email VARCHAR(120)` → `TEXT`. Rule-based. No LLM. Email value is 87 characters — longer than 120 would be flagged, but the widening is triggered by type inference detecting the column is too narrow for the incoming TEXT value.
-
-**Note:** If the system does not widen VARCHAR(120) because the value fits — record this as a soft finding. The widening should be triggered by type incompatibility detection, not value length at INSERT time.
+**Expected:** `SUCCESS`. `NO_DRIFT`: the address fits `email VARCHAR(120)`, so the column is not widened.
 
 ---
 
@@ -695,7 +675,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 1,
       "tenant_id": 1,
       "full_name": "Priya Sundaram",
       "email": "p.sundaram@stacklineanalytics.example",
@@ -721,18 +700,18 @@ docker compose exec -T db psql -U postgres -d etl_db \
   -c "SELECT column_name, data_type FROM information_schema.columns
       WHERE table_name = 'tenants' AND column_name IN ('website_url','employee_count')
       ORDER BY column_name;"
-# Expected: employee_count = bigint, website_url = text
+# Expected: employee_count = bigint, website_url = character varying (payload 35 widens it)
 
 docker compose exec -T db psql -U postgres -d etl_db \
   -c "SELECT column_name, data_type FROM information_schema.columns
       WHERE table_name = 'users' AND column_name IN ('email','login_count')
       ORDER BY column_name;"
-# Expected: email = text, login_count = bigint
+# Expected: email = character varying, login_count = bigint
 
 docker compose exec -T db psql -U postgres -d etl_db \
   -c "SELECT drift_type, llm_generated FROM schema_migration_log
       WHERE drift_type = 'TYPE_WIDENING';"
-# Expected: 4 rows, all llm_generated = f
+# Expected: 2 rows, all llm_generated = f
 ```
 
 ---
@@ -747,7 +726,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 1,
       "company_name": "Stackline Analytics",
       "domain": "stacklineanalytics.example",
       "billing_email": "billing@stacklineanalytics.example",
@@ -772,7 +750,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 3,
       "company_name": "Ferrovane Systems GmbH",
       "domain": "ferrovane-systems.example",
       "billing_email": "accounts@ferrovane-systems.example",
@@ -797,7 +774,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 8,
       "tenant_id": 2,
       "full_name": "Marcus Osei",
       "email": "marcus@loopkit.example",
@@ -824,7 +800,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 21,
       "tenant_id": 5,
       "full_name": "Charlotte Finch",
       "email": "c.finch@nuvostra.example",
@@ -851,7 +826,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 13,
       "tenant_id": 3,
       "full_name": "Elke Hartmann",
       "email": "e.hartmann@ferrovane-systems.example",
@@ -880,7 +854,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 4,
       "tenant_id": 4,
       "plan_name": "Enterprise Plus",
       "status": "cancelled",
@@ -906,7 +879,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "events",
     "payload": {
-      "id": 2,
       "user_id": 8,
       "tenant_id": 2,
       "event_type": "feature.used",
@@ -930,7 +902,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "invoices",
     "payload": {
-      "id": 2,
       "subscription_id": 2,
       "tenant_id": 2,
       "amount_due": 299.00,
@@ -959,7 +930,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 2,
       "company_name": "Loopkit",
       "domain": "loopkit.example",
       "billing_email": "finance@loopkit.example",
@@ -997,7 +967,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "events",
     "payload": {
-      "id": 3,
       "user_id": 21,
       "tenant_id": 5,
       "event_type": "report.viewed",
@@ -1029,7 +998,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 22,
       "tenant_id": 5,
       "full_name": "Idris Kamara",
       "email": "i.kamara@nuvostra.example",
@@ -1065,7 +1033,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 1,
       "tenant_id": 1,
       "plan_name": "Enterprise Plus",
       "status": "active",
@@ -1088,7 +1055,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ---
 
-### Sub-phase B5 — Type Conflicts, Shadow Column Resolution (Payloads 32–33)
+### Sub-phase B5 — Type Conflicts, Proposals Held for Review (Payloads 32–33)
 
 ### Payload 32 — invoices, amount_due type conflict (TYPE_CONFLICT, LLM)
 
@@ -1098,7 +1065,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "invoices",
     "payload": {
-      "id": 3,
       "subscription_id": 3,
       "tenant_id": 5,
       "amount_due": "waived",
@@ -1109,7 +1075,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `PENDING_REVIEW`. LLM proposes shadow column `amount_due_text TEXT`. Validation passes. `status = PENDING_REVIEW` in `schema_migration_log`. Original payload value `"waived"` NOT inserted into `amount_due` (numeric column unchanged). Payload itself goes to DLQ or is partially handled — record actual behaviour.
+**Expected:** `DLQ`, `terminal_reason` starts with `TYPE_CONFLICT`. The LLM proposes a change, e.g. a shadow column `amount_due_text TEXT`. Validation passes. The proposal is logged in `schema_migration_log` with `status = PENDING_REVIEW` and **not executed**: `invoices` has no new column and no new row. The payload is in `dlq_ingestion_failures` with `failure_reason = TYPE_CONFLICT`.
 
 ---
 
@@ -1121,7 +1087,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "subscriptions",
     "payload": {
-      "id": 5,
       "tenant_id": 3,
       "plan_name": "Enterprise Custom",
       "status": "active",
@@ -1133,7 +1098,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `PENDING_REVIEW`. Shadow column `plan_amount_text TEXT` proposed by LLM. `PENDING_REVIEW` in `schema_migration_log`. RAG context from payload 32's resolution should inform this LLM call — check `rag_context_used` for reference to previous conflict.
+**Expected:** `DLQ`, `terminal_reason` starts with `TYPE_CONFLICT`. A change such as `plan_amount_text TEXT` is proposed by the LLM, logged as `PENDING_REVIEW` and not executed. RAG context from payload 32's conflict should inform this LLM call — check `rag_context_used` for reference to previous conflict.
 
 ---
 
@@ -1146,7 +1111,7 @@ docker compose exec -T db psql -U postgres -d etl_db \
       WHERE table_name IN ('tenants','users')
       AND column_name IN ('website_url','employee_count','email','login_count')
       ORDER BY table_name, column_name;"
-# Expected: all 4 = text or bigint
+# Expected: employee_count and login_count = bigint; website_url and email = character varying
 
 # B2 — All absent columns now exist
 docker compose exec -T db psql -U postgres -d etl_db \
@@ -1167,7 +1132,8 @@ docker compose exec -T db psql -U postgres -d etl_db \
 docker compose exec -T db psql -U postgres -d etl_db \
   -c "SELECT table_name, ddl_statement, llm_generated FROM schema_migration_log
       WHERE llm_generated = true ORDER BY applied_at;"
-# Expected: entries for metadata, properties, preferences, plan_features, amount_due_text, plan_amount_text
+# Expected: entries for metadata, properties, preferences, plan_features (APPLIED), and the
+# proposals for amount_due and plan_amount (PENDING_REVIEW, not executed)
 
 # B4 — PENDING_REVIEW entries
 docker compose exec -T db psql -U postgres -d etl_db \
@@ -1217,7 +1183,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "events",
     "payload": {
-      "id": 4,
       "user_id": 17,
       "event_type": "account.suspended"
     }
@@ -1236,7 +1201,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 5,
       "company_name": "Nuvostra",
       "domain": "nuvostra.example",
       "billing_email": "ops-billing@nuvostra.example",
@@ -1251,7 +1215,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `SUCCESS`. Column is already `TEXT` from payload 16 widening. Long value inserts cleanly. No drift.
+**Expected:** `SUCCESS`. `TYPE_WIDENING` on `website_url VARCHAR(100)` → `TEXT`: the value has more than 100 characters. Rule-based. No LLM.
 
 ---
 
@@ -1263,7 +1227,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 200,
       "tenant_id": 2,
       "full_name": "Duplicate Account",
       "email": "marcus@loopkit.example",
@@ -1298,7 +1261,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "invoices",
     "payload": {
-      "id": 4,
       "subscription_id": 1,
       "tenant_id": 1,
       "amount_due": null,
@@ -1321,7 +1283,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "events",
     "payload": {
-      "id": 5,
       "user_id": 1,
       "tenant_id": 1,
       "event_type": "dashboard.customised",
@@ -1365,52 +1326,52 @@ Fire all 10 simultaneously:
 ```bash
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":6,"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","discount_code":"ENTERPRISE10"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","discount_code":"ENTERPRISE10"}}' \
   > /tmp/concurrent_1.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":7,"tenant_id":2,"plan_name":"Growth Monthly","status":"active","billing_cycle":"monthly","plan_amount":299.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","trial_extended_at":"2026-02-01T00:00:00Z"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":2,"plan_name":"Growth Monthly","status":"active","billing_cycle":"monthly","plan_amount":299.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","trial_extended_at":"2026-02-01T00:00:00Z"}}' \
   > /tmp/concurrent_2.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":8,"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","mrr_amount":249.00}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","mrr_amount":249.00}}' \
   > /tmp/concurrent_3.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":9,"tenant_id":4,"plan_name":"Enterprise Plus","status":"cancelled","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2022-07-20T00:00:00Z","renews_at":"2026-07-20T00:00:00Z","churned_at":"2026-02-28T00:00:00Z"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":4,"plan_name":"Enterprise Plus","status":"cancelled","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2022-07-20T00:00:00Z","renews_at":"2026-07-20T00:00:00Z","churned_at":"2026-02-28T00:00:00Z"}}' \
   > /tmp/concurrent_4.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":10,"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","referral_source":"partner_channel"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","referral_source":"partner_channel"}}' \
   > /tmp/concurrent_5.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":11,"tenant_id":2,"plan_name":"Growth Monthly","status":"active","billing_cycle":"monthly","plan_amount":299.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","contract_url":"https://contracts.loopkit.example/sub_growth_2026.pdf"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":2,"plan_name":"Growth Monthly","status":"active","billing_cycle":"monthly","plan_amount":299.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","contract_url":"https://contracts.loopkit.example/sub_growth_2026.pdf"}}' \
   > /tmp/concurrent_6.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":12,"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","auto_renew":true}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","auto_renew":true}}' \
   > /tmp/concurrent_7.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":13,"tenant_id":3,"plan_name":"Starter Monthly","status":"active","billing_cycle":"monthly","plan_amount":49.00,"started_at":"2025-09-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","next_invoice_at":"2026-04-01T00:00:00Z"}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":3,"plan_name":"Starter Monthly","status":"active","billing_cycle":"monthly","plan_amount":49.00,"started_at":"2025-09-01T00:00:00Z","renews_at":"2026-04-01T00:00:00Z","next_invoice_at":"2026-04-01T00:00:00Z"}}' \
   > /tmp/concurrent_8.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":14,"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","seat_count":500}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":1,"plan_name":"Enterprise Plus","status":"active","billing_cycle":"annual","plan_amount":24000.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","seat_count":500}}' \
   > /tmp/concurrent_9.json &
 
 curl -s -X POST http://localhost:8000/ingest/sync \
   -H "Content-Type: application/json" \
-  -d '{"table":"subscriptions","payload":{"id":15,"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","notes":"Auto-upgraded from monthly. Customer requested annual lock-in."}}' \
+  -d '{"table":"subscriptions","payload":{"tenant_id":5,"plan_name":"Growth Annual","status":"active","billing_cycle":"annual","plan_amount":2988.00,"started_at":"2026-01-01T00:00:00Z","renews_at":"2027-01-01T00:00:00Z","notes":"Auto-upgraded from monthly. Customer requested annual lock-in."}}' \
   > /tmp/concurrent_10.json &
 
 wait
@@ -1504,7 +1465,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 2,
       "company_name": "Loopkit",
       "domain": "loopkit.example",
       "billing_email": "finance@loopkit.example",
@@ -1525,7 +1485,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "tenants",
     "payload": {
-      "id": 5,
       "company_name": "Nuvostra",
       "domain": "nuvostra.example",
       "billing_email": "ops-billing@nuvostra.example",
@@ -1549,7 +1508,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 10,
       "tenant_id": 2,
       "full_name": "Dev Patel",
       "email": "dev.patel@loopkit.example",
@@ -1573,7 +1531,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "users",
     "payload": {
-      "id": 23,
       "tenant_id": 5,
       "full_name": "Yasmin Al-Rashid",
       "email": "y.alrashid@nuvostra.example",
@@ -1755,6 +1712,6 @@ None — stress test execution only.
 ### Next Task
 Awaiting developer instruction.
 Suggested: restore STALE_COLUMN_THRESHOLD to 100 in .env,
-approve or reject PENDING_REVIEW shadow columns in schema_migration_log,
+approve or reject the PENDING_REVIEW proposals in schema_migration_log (approving does not run them),
 review semantic graph FK hints for accuracy.
 ```

@@ -11,7 +11,13 @@ Orchestration per DriftItem:
   - NEW_SCALAR      → rule_engine.generate_add_column_ddl()
   - TYPE_WIDENING   → rule_engine.generate_alter_column_ddl()
   - NEW_NESTED      → llm_agent.generate_nested_ddl()  [requires_human_review=False]
-  - TYPE_CONFLICT   → llm_agent.generate_conflict_ddl() [requires_human_review=True]
+  - TYPE_CONFLICT   → llm_agent.generate_conflict_ddl() [requires_human_review=True],
+                      unless a proposal for the column is already PENDING_REVIEW
+
+A payload with a TYPE_CONFLICT is always dead-lettered and nothing is executed for it, so
+only its conflicts get a proposal.  A valid proposal is recorded for review by
+execution_node.  If every conflicting column already has one waiting, this node
+dead-letters the payload itself, without an LLM call.
 
 One DDLProposal per DriftItem — never batched.
 LLM output wrapped in DDLProposal before being returned to state.
@@ -31,8 +37,8 @@ Rules:
   (route_after_ddl, master decision 25), so validation / execution / healing
   never run and the payload is not inserted.  Because healing is no longer
   reached, this node records the dead letter itself — one
-  dlq_ingestion_failures row via app.healing.loop.write_dlq (the only module
-  that holds the DLQ SQL).  failure_reason: SHADOW_COLUMN_EXISTS |
+  dlq_ingestion_failures row via app.healing.loop.dead_letter (the only module
+  that holds the DLQ SQL).  failure_reason: TYPE_CONFLICT |
   LLM_CIRCUIT_OPEN | LLM_UNAVAILABLE.
 """
 
@@ -47,45 +53,25 @@ from app.agent.llm_agent import (
 )
 from app.agent.rule_engine import DDLProposal, generate_rule_based_ddl
 from app.db.connection import get_connection
+from app.execution.ddl_runner import pending_review_columns
 from app.gateway.idempotency import ddl_dedup
 from app.graph.state import GraphState
-from app.healing.loop import dlq_terminal_reason, write_dlq
-from app.inspector.drift import DriftType
+from app.healing.loop import dead_letter
+from app.inspector.drift import DriftReport, DriftType
 from app.inspector.catalog import get_columns
+from app.semantic.naming_conventions import apply_layer1_to_all
 
 logger = logging.getLogger(__name__)
 
 
-async def _shadow_column_exists(table_name: str, column_name: str) -> bool:
-    """Return True if any shadow column for *column_name* already exists in *table_name*.
-
-    Shadow columns are named with the pattern: {column_name}_{suffix}
-    e.g. amount_text, amount_shadow, amount_bigint, amount_double_shadow.
-    Querying information_schema for columns whose name starts with
-    '{column_name}_' is sufficient to detect any existing shadow.
-
-    This prevents unbounded shadow column proliferation when the same
-    TYPE_CONFLICT is encountered across multiple payloads.
-    """
-    from app.db.connection import get_connection  # noqa: PLC0415
-    prefix = column_name + "_"
+async def _awaiting_review(table_name: str) -> set[str]:
+    """Columns with a proposal waiting for review; none if the log cannot be read."""
     try:
         async with get_connection() as conn:
-            cur = await conn.execute(
-                """
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public'
-                  AND table_name   = %s
-                  AND column_name  LIKE %s
-                LIMIT 1
-                """,
-                (table_name, prefix + "%"),
-            )
-            row = await cur.fetchone()
-            return row is not None
+            return await pending_review_columns(table_name, conn)
     except Exception as exc:
-        logger.warning("_shadow_column_exists: query failed — %s", exc)
-        return False
+        logger.warning("_awaiting_review: query failed — %s", exc)
+        return set()
 
 
 async def _dead_letter(
@@ -94,39 +80,34 @@ async def _dead_letter(
     failure_reason: str,
     terminal_reason: str,
 ) -> GraphState:
-    """Record a DDL-level dead letter and return the terminal DLQ state.
-
-    Writes one dlq_ingestion_failures row on a fresh pool connection (clean
-    transaction).  If the row cannot be written — write_dlq returns False, or no
-    connection is available — a CRITICAL is logged and terminal_reason is
-    prefixed ``DLQ_WRITE_FAILED:``; terminal_status stays DLQ.  Never raises.
-    """
-    target_table = state["target_table"]
-    written = False
-    try:
-        async with get_connection() as conn:
-            written = await write_dlq(
-                target_table=target_table,
-                payload=state["payload"],
-                failure_reason=failure_reason,
-                pg_error_message=terminal_reason,
-                pg_traceback=None,
-                retry_count=0,
-                last_attempted_sql=None,
-                rag_context_used=[],
-                conn=conn,
-            )
-    except Exception as exc:  # noqa: BLE001 — the DLQ outcome must still be returned
-        logger.critical(
-            "ddl_node: could not record DLQ row for %s — no connection (%s)",
-            target_table, type(exc).__name__,
-        )
+    """Record a DDL-level dead letter and return the terminal DLQ state.  Never raises."""
     return {
         **state,
         "ddl_proposal": proposals or None,
-        "terminal_status": "DLQ",
-        "terminal_reason": dlq_terminal_reason(terminal_reason, written),
+        **await dead_letter(
+            state["target_table"], state["payload"], failure_reason, terminal_reason
+        ),
     }
+
+
+def _fits(
+    cached: list[DDLProposal],
+    drift_report: DriftReport,
+    layer1_overrides: dict[str, str],
+) -> bool:
+    """True if every rule-made proposal in *cached* has the type this payload would get.
+
+    The cache key describes the drift, not the values, and name rules read the values:
+    the NUMERIC(18,4) cached for 1.5 must not be reused for 1.2345678.
+    """
+    wanted = {
+        item.column_name: layer1_overrides.get(item.column_name) or item.inferred_pg_type
+        for item in drift_report.drift_items
+    }
+    return all(
+        p.llm_generated or p.ddl_statement.endswith(f" {wanted[p.column_name]}")
+        for p in cached
+    )
 
 
 async def ddl_node(state: GraphState) -> GraphState:
@@ -139,12 +120,22 @@ async def ddl_node(state: GraphState) -> GraphState:
         logger.warning("ddl_node: drift_report is None — skipping")
         return state
 
+    # Layer 1 overrides.  Computed here, from the payload values, whether or not the
+    # semantic node ran: a name rule may only pick a type that keeps the value.
+    layer1_overrides = apply_layer1_to_all(
+        columns=[item.column_name for item in drift_report.drift_items],
+        drift_type_map={
+            item.column_name: item.drift_type for item in drift_report.drift_items
+        },
+        value_map=state["payload"],
+    )
+
     # ── DDL dedup (plan.md § Layer 2, Part A) ────────────────────────────────
     # A hit replaces proposal *generation* only: the cached proposals still go
     # through validation_node and execution_node like freshly generated ones.
     # Written by execution_node after the DDL commits; fail-open without Redis.
     cached = await ddl_dedup(state.get("source_id", "default"), target_table, drift_report)
-    if cached is not None:
+    if cached is not None and _fits(cached, drift_report, layer1_overrides):
         logger.info(
             "ddl_node: DDL dedup hit for table=%s — reusing %d cached proposals "
             "(generation skipped; validation and execution still run)",
@@ -152,14 +143,23 @@ async def ddl_node(state: GraphState) -> GraphState:
         )
         return {**state, "ddl_proposal": cached}
 
-    # Extract Layer 1 overrides if semantic context is available.
-    # For pure scalar paths the semantic node is skipped and semantic_context
-    # is None — apply Layer 1 directly here in that case.
-    layer1_overrides: dict[str, str] = {}
-    rag_examples_raw: list[dict] = []
+    # ── TYPE_CONFLICT: only the conflicts need a proposal, and only once ─────
+    items = drift_report.drift_items
+    if drift_report.conflicts:
+        awaiting = await _awaiting_review(target_table)
+        items = [i for i in drift_report.conflicts if i.column_name not in awaiting]
+        if not items:
+            logger.info(
+                "ddl_node: every conflict in %s already has a proposal waiting for review "
+                "— routing to DLQ without an LLM call", target_table,
+            )
+            return await _dead_letter(
+                state, [], "TYPE_CONFLICT",
+                drift_report.conflict_reason("A proposed change is already waiting for review"),
+            )
 
+    rag_examples_raw: list[dict] = []
     if semantic_context is not None:
-        layer1_overrides = semantic_context.layer1_overrides or {}
         rag_examples_raw = [
             {
                 "content": ex.content,
@@ -169,24 +169,6 @@ async def ddl_node(state: GraphState) -> GraphState:
             }
             for ex in (semantic_context.rag_examples or [])
         ]
-    else:
-        # Semantic node was skipped — compute Layer 1 overrides directly
-        from app.semantic.naming_conventions import apply_layer1_to_all  # noqa: PLC0415
-        if drift_report:
-            drift_type_map = {
-                item.column_name: item.drift_type
-                for item in drift_report.drift_items
-            }
-            # Pass payload values so _id→BIGINT is only applied to integer values
-            value_map = {
-                item.column_name: state["payload"].get(item.column_name)
-                for item in drift_report.drift_items
-            }
-            layer1_overrides = apply_layer1_to_all(
-                columns=list(drift_type_map.keys()),
-                drift_type_map=drift_type_map,
-                value_map=value_map,
-            )
 
     # Fetch current schema columns for LLM prompts.
     schema_columns: list[str] = []
@@ -199,7 +181,7 @@ async def ddl_node(state: GraphState) -> GraphState:
 
     proposals: list[DDLProposal] = []
 
-    for item in drift_report.drift_items:
+    for item in items:
         if item.drift_type == DriftType.NO_DRIFT:
             continue
 
@@ -230,23 +212,6 @@ async def ddl_node(state: GraphState) -> GraphState:
                 ))
 
             elif item.drift_type == DriftType.TYPE_CONFLICT:
-                # ── Shadow column proliferation guard ─────────────────────────
-                # Before calling the LLM, check if any shadow column for this
-                # column already exists (e.g. amount_text, amount_shadow, amount_bigint).
-                # If yes — skip DDL entirely and route to DLQ to avoid unbounded
-                # shadow column accumulation.
-                shadow_exists = await _shadow_column_exists(target_table, item.column_name)
-                if shadow_exists:
-                    logger.warning(
-                        "ddl_node: shadow column already exists for %s.%s — "
-                        "routing to DLQ (SHADOW_COLUMN_EXISTS) instead of generating more",
-                        target_table, item.column_name,
-                    )
-                    return await _dead_letter(
-                        state, proposals, "SHADOW_COLUMN_EXISTS",
-                        f"SHADOW_COLUMN_EXISTS: a shadow column for {item.column_name} already exists in {target_table}",
-                    )
-
                 ddl_sql = await generate_conflict_ddl(
                     table_name=target_table,
                     item=item,

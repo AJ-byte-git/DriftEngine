@@ -72,6 +72,12 @@ CREATE TABLE IF NOT EXISTS schema_migration_log (
 );
 """
 
+# The payload key the DDL is for.  ddl_statement does not always tell: for a TYPE_CONFLICT,
+# "ADD COLUMN amount_usd_text" may be about amount or about amount_usd.  NULL in old rows.
+_ADD_MIGRATION_LOG_COLUMN_NAME = """
+ALTER TABLE schema_migration_log ADD COLUMN IF NOT EXISTS column_name TEXT;
+"""
+
 # ── 3. Column Presence / Stale Tracking ──────────────────────────────────────
 _CREATE_COLUMN_PRESENCE_LOG_TABLE = """
 CREATE TABLE IF NOT EXISTS column_presence_log (
@@ -186,6 +192,7 @@ _BOOTSTRAP_STEPS: list[tuple[str, str]] = [
     ("enable pgvector extension",         _ENABLE_VECTOR_EXTENSION),
     ("create dlq_ingestion_failures",     _CREATE_DLQ_TABLE),
     ("create schema_migration_log",       _CREATE_MIGRATION_LOG_TABLE),
+    ("add schema_migration_log.column_name", _ADD_MIGRATION_LOG_COLUMN_NAME),
     ("create column_presence_log",        _CREATE_COLUMN_PRESENCE_LOG_TABLE),
     ("create vector_drift_memory",        _CREATE_VECTOR_DRIFT_MEMORY_TABLE),
     ("create vector_drift_memory index",  _CREATE_VECTOR_DRIFT_MEMORY_INDEX),

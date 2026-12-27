@@ -242,8 +242,8 @@ def check_ddl_target(
 ) -> ValidationResult:
     """``check_allowlist``, and *sql* is DDL for exactly *table*.*column*.
 
-    *allow_shadow* (TYPE_CONFLICT only) also permits adding ``{column}_{suffix}``, the
-    naming that ddl_node's shadow-column guard relies on.
+    *allow_shadow* (TYPE_CONFLICT only) also permits adding ``{column}_{suffix}``, as
+    PROMPT_TYPE_CONFLICT allows.
     """
     def check() -> None:
         operation, found_table, found_column = _inspect(sql)
@@ -270,6 +270,14 @@ def check_insert(sql: str, table: str | None = None) -> ValidationResult:
             raise _Rejected(f"INSERT is into table {found_table!r}, expected {table!r}")
 
     return _result(check)
+
+
+def insert_returns_id(sql: str) -> bool:
+    """Is ``id`` the first thing an INSERT that has passed ``check_insert`` returns?"""
+    returning = get_parse_tree(sql)[0].stmt.returningList
+    if not returning or _kind(returning[0].val) != "ColumnRef":
+        return False
+    return getattr(returning[0].val.fields[-1], "sval", None) == "id"
 
 
 def insert_columns(sql: str) -> list[str]:

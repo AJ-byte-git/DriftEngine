@@ -195,7 +195,7 @@ export const TYPE_CONFLICT_STEPS: ScenarioStep[] = [
     'validation',
     ['validation'],
     ['validation__memory'],
-    'Stage 1 SYNTAX — OK. Stage 2 ALLOWLIST — OK. Stage 3 SCHEMA_DIFF: column amount already exists — FAILED. terminal_status: PENDING_REVIEW. Routes to memory. A conflict proposal that passes all three stages is executed and logged as PENDING_REVIEW instead.',
+    'Stage 1 SYNTAX — OK. Stage 2 ALLOWLIST — OK. Stage 3 SCHEMA_DIFF: column amount already exists — FAILED. terminal_status: PENDING_REVIEW. Routes to memory. A conflict proposal that passes all three stages is not executed either: it is recorded as PENDING_REVIEW, and the payload goes to the dead-letter queue.',
   ),
   memoryStep(
     'Writes to vector_drift_memory: DRIFT_EVENT with outcome PENDING_REVIEW. No DDL ran and the row was not inserted. memory_written: True.',

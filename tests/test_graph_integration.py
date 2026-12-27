@@ -320,9 +320,17 @@ class TestScenario4TypeConflict:
 
         state = _base_state("int_orders_s4", {"amount": "pending"})
         result = await compiled.ainvoke(state)
-        # TYPE_CONFLICT → PENDING_REVIEW or DLQ depending on LLM output
-        assert result["terminal_status"] in ("PENDING_REVIEW", "DLQ", "SUCCESS")
+        # DLQ, or PENDING_REVIEW if the LLM's proposal fails validation
+        assert result["terminal_status"] in ("PENDING_REVIEW", "DLQ")
         assert result["memory_written"] is True
+        # Whatever the LLM proposed, nothing was executed.
+        async with db_connection.get_connection() as conn:
+            cur = await conn.execute(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_name = 'int_orders_s4' ORDER BY ordinal_position"
+            )
+            columns = await cur.fetchall()
+        assert columns[2:] == [("amount", "numeric")]
 
     async def test_memory_written_on_type_conflict(self):
         await _drop("int_orders_s4b")

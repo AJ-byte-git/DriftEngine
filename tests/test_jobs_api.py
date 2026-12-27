@@ -39,7 +39,7 @@ from tests.test_ingest_route import (  # noqa: F401 — fixtures
 JOB_KEYS = {
     "id", "source_id", "target_table", "status", "terminal_status", "terminal_reason",
     "enqueued_at", "started_at", "completed_at", "worker_id", "attempt", "current_node",
-    "nodes", "result",
+    "nodes", "result", "max_attempts",
 }
 BOTH = pytest.mark.parametrize("route", ["/ingest", "/ingest/sync"])
 

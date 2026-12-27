@@ -52,7 +52,7 @@ records with identical values are both inserted.
 - **Never** a reason to skip validation or execution: a cached proposal goes through
   ``validation_node`` and ``execution_node`` exactly like a fresh one.
 - Not used when the drift contains a ``TYPE_CONFLICT`` (those proposals always
-  require human review, and the shadow-column guard handles repeats), and never
+  require human review, and ddl_node asks only once per column), and never
   stores a proposal that ``requires_human_review``.  See ``ddl_cacheable``.
 - TTL ``idempotency_ddl_ttl_s`` (1 h).  Fail-open when Redis is unreachable.
 """

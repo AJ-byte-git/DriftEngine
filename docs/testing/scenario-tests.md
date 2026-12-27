@@ -466,9 +466,9 @@ If 429 seen — wait 60 seconds, retry Step 1 once. If still failing — report 
 
 ## Scenario 5 — Type Conflict DLQ
 
-**What this tests:** `amount` column exists as `NUMERIC(18,4)`. Incoming payload sends `"amount": "pending"` — a string. Inspector detects `TYPE_CONFLICT`. SemanticAgent + LLM run. `requires_human_review: True`. Payload routed to `dlq_ingestion_failures`. Row NOT inserted into `orders`.
+**What this tests:** `amount` column exists as `NUMERIC(18,4)`. Incoming payload sends `"amount": "pending"` — a string. Inspector detects `TYPE_CONFLICT`. SemanticAgent + LLM run. `requires_human_review: True`. The proposal is logged as `PENDING_REVIEW` and not executed. Payload routed to `dlq_ingestion_failures`. Row NOT inserted into `orders`, and the columns of `orders` do not change.
 
-**Expected terminal status:** `DLQ` or `PENDING_REVIEW` — **both are valid pass conditions.**
+**Expected terminal status:** `DLQ`. (`PENDING_REVIEW` means that the LLM's proposal failed validation: nothing is logged or dead-lettered. Send the payload again.)
 **Manual verification required after this scenario** — DLQ records need human review per design.
 
 **LLM called:** Yes — Groq proposes conflict resolution
@@ -489,12 +489,9 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected HTTP response (either is a pass):**
+**Expected HTTP response:**
 ```json
-{"terminal_status": "DLQ", "terminal_reason": "TYPE_CONFLICT"}
-```
-```json
-{"terminal_status": "PENDING_REVIEW", "terminal_reason": "TYPE_CONFLICT"}
+{"terminal_status": "DLQ", "terminal_reason": "TYPE_CONFLICT: amount is numeric, got TEXT. The proposed change is waiting for review; nothing was executed."}
 ```
 
 ### Step 2 — DB Verification
@@ -538,7 +535,7 @@ docker compose exec db psql -U postgres -d etl_db \
 
 | # | Assertion | How to verify | Pass condition |
 |---|---|---|---|
-| 5.1 | HTTP response is DLQ or PENDING_REVIEW | Step 1 output | Either `terminal_status` value acceptable |
+| 5.1 | HTTP response is DLQ | Step 1 output | `terminal_status = DLQ`, `terminal_reason` starts with `TYPE_CONFLICT` |
 | 5.2 | DLQ record exists with correct `failure_reason` | V1 output | `failure_reason = TYPE_CONFLICT`, `target_table = orders` |
 | 5.3 | `order_id = 1005` not in `orders` table | V2 output | `count = 0` — payload was not inserted |
 | 5.4 | `resolved` is false on DLQ record | V1 output | `resolved = f` — awaiting manual review |
@@ -567,7 +564,6 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   -d '{
     "table": "customers",
     "payload": {
-      "id": 42,
       "customer_name": "Ravi Sharma",
       "email": "ravi@example.com",
       "created_at": "2026-09-19T09:00:00Z"

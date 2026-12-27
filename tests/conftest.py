@@ -234,6 +234,7 @@ _SYSTEM_TABLE_DDLS = [
         reviewed_by           TEXT
     )
     """,
+    "ALTER TABLE schema_migration_log ADD COLUMN IF NOT EXISTS column_name TEXT",
     """
     CREATE TABLE IF NOT EXISTS vector_drift_memory (
         id          BIGSERIAL    PRIMARY KEY,

@@ -174,7 +174,18 @@ def _job_dict(**values: Any) -> dict:
         "enqueued_at", "started_at", "completed_at", "worker_id", "attempt",
         "current_node", "nodes", "result",
     )
-    return {f: values.get(f) for f in fields} | {"nodes": values.get("nodes") or []}
+    return {f: values.get(f) for f in fields} | {
+        "nodes": values.get("nodes") or [],
+        "max_attempts": settings.job_max_attempts,
+    }
+
+
+def job_from_row(row: dict) -> dict:
+    """An ``ingestion_jobs`` row as an API job: no attempt or node progress there."""
+    for field in ("enqueued_at", "started_at", "completed_at"):
+        if row[field] is not None:
+            row[field] = row[field].astimezone(timezone.utc).isoformat()
+    return _job_dict(**row)
 
 
 async def _get_from_redis(job_id: str) -> dict | None:
@@ -211,12 +222,7 @@ async def _get_from_redis(job_id: str) -> dict | None:
 
 async def _get_from_db(job_id: str) -> dict | None:
     row = await asyncio.wait_for(ingestion_jobs.fetch(job_id), timeout=_ROW_FETCH_TIMEOUT_S)
-    if row is None:
-        return None
-    for field in ("enqueued_at", "started_at", "completed_at"):
-        if row[field] is not None:
-            row[field] = row[field].astimezone(timezone.utc).isoformat()
-    return _job_dict(**row)
+    return None if row is None else job_from_row(row)
 
 
 async def get_job(job_id: str) -> dict | None:

@@ -80,6 +80,9 @@ Similar past failures and their resolutions:
 Rewrite the INSERT to resolve the error.
 Use explicit column names and %s positional parameters.
 Use one row of VALUES: no subqueries, no WITH, no ON CONFLICT.
+Keep every column, under the same name, with its own %s: the stored row must hold each
+value as it was sent. A cast is allowed. Do not rename, omit or replace a column.
+End with RETURNING id.
 Do NOT use json_populate_record. Do NOT use SELECT *. Do NOT modify the schema.
 
 Return ONLY a valid PostgreSQL INSERT statement.

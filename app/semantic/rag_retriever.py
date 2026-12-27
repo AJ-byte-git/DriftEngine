@@ -130,6 +130,7 @@ async def build_semantic_context(
     drift_report: DriftReport,
     target_table: str,
     db_conn: AsyncConnection,
+    payload: dict | None = None,
 ) -> SemanticContext:
     """Assemble a SemanticContext for all drift items in *drift_report*.
 
@@ -142,6 +143,7 @@ async def build_semantic_context(
         drift_report:  DriftReport from InspectorAgent.
         target_table:  Name of the target table.
         db_conn:       Open psycopg3 AsyncConnection.
+        payload:       The payload the report is about; Layer 1 checks its values.
 
     Returns:
         SemanticContext with all three layers populated.
@@ -154,6 +156,7 @@ async def build_semantic_context(
     layer1_overrides = apply_layer1_to_all(
         columns=list(drift_type_map.keys()),
         drift_type_map=drift_type_map,
+        value_map=payload,
     )
     logger.debug(
         "build_semantic_context: Layer 1 overrides=%s", layer1_overrides

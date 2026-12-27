@@ -17,12 +17,22 @@ from __future__ import annotations
 
 import re
 
+from pglast import keywords
+
 from app.db.metadata_tables import SYSTEM_TABLES
 
 IDENTIFIER_RULE = "[A-Za-z_][A-Za-z0-9_]{0,62}"
 
 # Always used with fullmatch: ``$`` would also accept a trailing newline.
 _SAFE = re.compile(IDENTIFIER_RULE)
+
+# Columns that every bootstrapped table has and that DriftEngine fills itself.
+MANAGED_COLUMNS = frozenset({"id", "ingested_at"})
+
+# Words PostgreSQL refuses as an unquoted table or column name, from its own grammar:
+# the "reserved" and "reserved (can be function or type)" categories.  Words of the
+# other two categories ("name", "value", "position", ...) work.
+RESERVED_WORDS = frozenset(keywords.RESERVED_KEYWORDS | keywords.TYPE_FUNC_NAME_KEYWORDS)
 
 
 def is_safe_identifier(name: object) -> bool:

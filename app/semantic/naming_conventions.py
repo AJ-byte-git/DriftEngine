@@ -5,6 +5,8 @@ Layer 1 semantic analysis — pure naming convention pattern rules.
 
 Rules (from AGENT.md ## SemanticAnalysisAgent Node):
 - Pure functions only — no async, no I/O, no DB imports.
+- A name only suggests a type.  It is used if a column of that type keeps the actual
+  value exactly; otherwise the type inferred from the value is used.
 - Returns a PostgreSQL type override string, or None if no pattern matches.
 - Applied only to NEW_SCALAR and NEW_NESTED drift items.
 - Patterns are checked in order; first match wins.
@@ -12,6 +14,9 @@ Rules (from AGENT.md ## SemanticAnalysisAgent Node):
 
 from __future__ import annotations
 
+from decimal import Decimal
+
+from app.inspector.column_fit import INTEGER_RANGES, parse_timestamp
 from app.inspector.drift import DriftType
 
 
@@ -30,10 +35,8 @@ def _starts_with(prefixes: tuple[str, ...]):
 _LAYER1_RULES: list[tuple[callable, str]] = [
     # Temporal fields
     (_ends_with(("_at", "_time", "_timestamp", "_date")),   "TIMESTAMPTZ"),
-    # Identifier / FK candidates — _id suffix → BIGINT only when value is int.
-    # String values like "sess_8f3k2mXpQr" in session_id, correlation_id, etc.
-    # should NOT be overridden to BIGINT. The value-aware check is handled in
-    # apply_layer1() via the optional `value` parameter.
+    # Identifier / FK candidates.  A string such as "sess_8f3k2mXpQr" in session_id
+    # is TEXT; apply_layer1() handles that.
     (_ends_with(("_id",)),                                   "BIGINT"),
     (lambda n: n.startswith("id_"),                          "BIGINT"),
     # Boolean flags
@@ -55,21 +58,44 @@ _LAYER1_RULES: list[tuple[callable, str]] = [
 ]
 
 
+def _holds(pg_type: str, value: object) -> bool:
+    """True if a new column of *pg_type* keeps the JSON *value* exactly."""
+    if pg_type == "TEXT":
+        return True
+    if pg_type == "JSONB":
+        return isinstance(value, (dict, list))
+    if pg_type == "BOOLEAN":
+        return isinstance(value, bool)
+    if pg_type == "TIMESTAMPTZ":
+        # PostgreSQL also reads "now", "today" or "infinity" as timestamps, and stores
+        # something other than the text.
+        return parse_timestamp(value) is not None
+
+    # The numeric types take JSON numbers only: "007" is not 7.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if pg_type == "BIGINT":
+        low, high = INTEGER_RANGES["bigint"]
+        return isinstance(value, int) and low <= value <= high
+    number = Decimal(repr(value))                       # NUMERIC(18,4)
+    return number.is_finite() and abs(number) < 10**14 and number == round(number, 4)
+
+
 def apply_layer1(column_name: str, drift_type: DriftType, value: object = None) -> str | None:
     """Return a PostgreSQL type override for *column_name*, or None.
 
     Only applied to NEW_SCALAR and NEW_NESTED drift types.
     Pattern matching is case-insensitive (column name is lower-cased).
 
-    The optional *value* parameter enables value-aware overrides:
-    - _id / id_ suffix → BIGINT only when value is an integer.
-      String tokens like "sess_8f3k2mXpQr" in session_id, correlation_id etc.
-      must NOT be overridden to BIGINT — fall through to TEXT instead.
+    With a *value*, the type of the first matching rule is returned only if it keeps
+    that value exactly.  Otherwise the result is None, so the type inferred from the
+    value is used — except that a string ``_id`` / ``id_`` is TEXT.  Every caller that
+    creates a column must pass the value.
 
     Args:
         column_name: The payload key / column name to analyse.
         drift_type:  The drift type from the DriftReport.
-        value:       The actual payload value (optional). Used for value-aware rules.
+        value:       The actual payload value.  Without it only the name is judged.
 
     Returns:
         A PostgreSQL type string or None if no pattern matches.
@@ -81,14 +107,11 @@ def apply_layer1(column_name: str, drift_type: DriftType, value: object = None) 
 
     for check_fn, pg_type in _LAYER1_RULES:
         if check_fn(name):
-            # Value-aware guard for _id → BIGINT rule:
-            # Only apply BIGINT override when the actual value is an integer.
-            # String values (tokens, UUIDs, slugs) fall through to TEXT.
-            if pg_type == "BIGINT" and (name.endswith("_id") or name.startswith("id_")):
-                if value is not None and not isinstance(value, (int, bool)):
-                    # Value is a string/float — skip BIGINT override, return TEXT
-                    return "TEXT"
-            return pg_type
+            if value is None or _holds(pg_type, value):
+                return pg_type
+            if isinstance(value, str) and (name.endswith("_id") or name.startswith("id_")):
+                return "TEXT"
+            return None
 
     return None
 

@@ -1067,10 +1067,10 @@ Volumes:
 - [x] Wire cache invalidation into `execution_node.py` (also after a partial DDL failure; the inspector invalidates when it bootstraps a table)
 
 ### Phase 6 — CQRS Read Layer (Week 3)
-- [ ] `app/routers/read_api.py` using `replica_pool`
-- [ ] `GET /jobs` — paginated list from `ingestion_jobs` on `replica_pool`, filterable by `status` and `target_table`
-- [ ] All read endpoints with `X-Data-Source` and `X-Replica-Lag-Ms` headers
-- [ ] Replica lag monitoring query
+- [x] `app/routers/read_api.py` using `replica_pool`
+- [x] `GET /jobs` — paginated list from `ingestion_jobs` on `replica_pool`, filterable by `status` and `target_table`
+- [x] All read endpoints with `X-Data-Source` and `X-Replica-Lag-Ms` headers
+- [x] Replica lag monitoring query (not yet run against a real standby)
 
 ### Phase 7 — Observability (Week 3–4)
 - [ ] `app/observability/tracing.py` — OTel setup, `ConsoleSpanExporter` locally, production note for OTLP swap

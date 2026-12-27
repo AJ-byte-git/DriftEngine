@@ -40,23 +40,11 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.db.connection import get_pool
+from app.db.metadata_tables import SYSTEM_TABLES
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-# ── System tables excluded from user-facing table lists ───────────────────────
-_SYSTEM_TABLES = frozenset(
-    {
-        "schema_migration_log",
-        "dlq_ingestion_failures",
-        "column_presence_log",
-        "vector_drift_memory",
-        "vector_semantic_graph",
-        "analysis_sessions",
-    }
-)
-
 
 # ── DSN helpers ───────────────────────────────────────────────────────────────
 
@@ -150,12 +138,9 @@ async def dashboard_stats() -> JSONResponse:
                 FROM information_schema.tables
                 WHERE table_schema = 'public'
                   AND table_type = 'BASE TABLE'
-                  AND table_name NOT IN (
-                      'schema_migration_log', 'dlq_ingestion_failures',
-                      'column_presence_log', 'vector_drift_memory',
-                      'vector_semantic_graph', 'analysis_sessions'
-                  )
-                """
+                  AND table_name <> ALL(%s)
+                """,
+                (list(SYSTEM_TABLES),),
             )
             total_tables = (await cur.fetchone())[0]
 
@@ -253,7 +238,7 @@ async def list_tables(db: str) -> JSONResponse:
         finally:
             await conn.close()
 
-        tables = [row[0] for row in rows if row[0] not in _SYSTEM_TABLES]
+        tables = [row[0] for row in rows if row[0] not in SYSTEM_TABLES]
 
     except Exception as exc:
         logger.error("Failed to list tables for db=%s: %s", db, exc)
@@ -288,7 +273,7 @@ async def _validate_table(db: str, table: str) -> None:
     finally:
         await conn.close()
 
-    if row is None or table in _SYSTEM_TABLES:
+    if row is None or table in SYSTEM_TABLES:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Table '{table}' not found in database '{db}'.",
@@ -909,7 +894,12 @@ class MigrationReviewRequest(BaseModel):
 
 @router.patch("/migration/{migration_id}/review", summary="Approve or reject a migration")
 async def review_migration(migration_id: int, body: MigrationReviewRequest) -> JSONResponse:
-    """Set status = APPLIED or ROLLED_BACK and record reviewed_by."""
+    """Set the row's status (approve → `APPLIED`, reject → `ROLLED_BACK`) and `reviewed_by`.
+
+    **Only the log row changes.**  A `PENDING_REVIEW` proposal has not been executed, and
+    approving it does not execute it: run `ddl_statement` yourself.  After either action the
+    next payload with the same type conflict gets a new proposal.
+    """
     if body.action not in ("approve", "reject"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

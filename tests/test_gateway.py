@@ -717,18 +717,16 @@ class TestDDLDedupInGraph:
         )
         monkeypatch.setattr(llm_agent, "_call_groq", groq)
         first = await _run_graph(table, {"amount": "not-a-number"})
-        # The shadow-column DDL commits (status PENDING_REVIEW in the log); the string
-        # still cannot be bound to the BIGINT column, so healing ends in DLQ.
+        # The proposal is recorded as PENDING_REVIEW and not run.
         assert first["terminal_status"] == "DLQ"
-        assert await _has_column(table, "amount_shadow")
-        assert groq.await_count >= 1                # DDL generation (+ the self-heal calls)
-        calls_after_first = groq.await_count
+        assert not await _has_column(table, "amount_shadow")
+        assert groq.await_count == 1
         assert await _ddl_keys() == []              # review proposals are not cached
-        # The repeat is stopped by the shadow-column guard, not by a cached proposal.
+        # The repeat is stopped by the pending proposal, not by a cached one.
         second = await _run_graph(table, {"amount": "still-not-a-number"})
         assert second["terminal_status"] == "DLQ"
-        assert second["terminal_reason"].startswith("SHADOW_COLUMN_EXISTS")
-        assert groq.await_count == calls_after_first
+        assert second["terminal_reason"].startswith("TYPE_CONFLICT")
+        assert groq.await_count == 1
 
     async def test_graph_still_works_without_redis(self, table, redis_down):
         final = await _run_graph(table, {"note": "x"})

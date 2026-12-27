@@ -99,11 +99,6 @@ export interface AnalysisHistoryResponse {
 
 // ── Ingest ────────────────────────────────────────────────────────────────────
 
-export interface IngestRequest {
-  table: string
-  payload: Record<string, unknown>
-}
-
 // ── Execution Trace types ─────────────────────────────────────────────────────
 
 export interface TraceDriftItem {
@@ -218,10 +213,24 @@ export interface JobRecord {
   completed_at: string | null
   worker_id: string | null
   attempt: number | null // above 1 after DB_UNAVAILABLE; null once Redis forgot the job
+  max_attempts: number // CRASHED once this many attempts failed
   current_node: string | null // only while RUNNING
   nodes: JobNode[] // in execution order; empty once Redis forgot the job
   result: IngestResponse | null
 }
+
+/**
+ * GET /jobs (app/routers/read_api.py). Its items come from the database, so their
+ * `attempt` and `current_node` are null and `nodes` is empty.
+ */
+export interface JobList {
+  jobs: JobRecord[] // newest first
+  total: number // every job matching the filters
+  limit: number
+  offset: number
+}
+
+export type JobStatusFilter = 'ALL' | JobStatus
 
 /** 202 body of POST /ingest. */
 export interface IngestAccepted {

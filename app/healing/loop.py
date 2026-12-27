@@ -12,7 +12,9 @@ Loop (from AGENT.md ## HealingAgent Node):
   6. Run syntax + allowlist validation only (no schema_diff for INSERT rewrites);
      the rewrite must be one plain INSERT into the target table
   7. If validation fails → increment heal_attempts, set last_heal_sql, return
-  8. If validation passes → execute via query_runner.py
+  8. If validation passes → execute_verified_insert: the row is rolled back unless
+     every non-null payload value is in the column of its key, so a rewrite may not
+     rename, omit, replace or narrow a column.
   9. If execution succeeds → set terminal_status "SUCCESS"
  10. If execution fails → increment heal_attempts, set last_heal_sql, return
  11. If heal_attempts == max_retries → write to dlq_ingestion_failures,
@@ -22,6 +24,8 @@ DLQ bypass — skip loop entirely, write to DLQ directly:
   - ValidationResult.failure_stage == "ALLOWLIST"
   - PostgreSQL error code 23505 (unique violation)
   - PostgreSQL error code 23503 (foreign key violation)
+  - ValueNotKeptError from the first INSERT: a column cannot hold a value exactly,
+    and rewriting the INSERT cannot change a column type
 
 Rules:
   - Never modify state["payload"].
@@ -48,12 +52,13 @@ from psycopg.pq import TransactionStatus
 
 from app.config import settings
 from app.db.connection import get_connection
-from app.execution.insert_builder import InsertStatement, build_insert
-from app.execution.query_runner import InsertExecutionError, execute_insert
+from app.execution.insert_builder import InsertStatement, bind_value, build_insert
+from app.execution.query_runner import InsertExecutionError
+from app.execution.verified_insert import ValueNotKeptError, execute_verified_insert
 from app.inspector.catalog import get_columns
 from app.semantic.embeddings import EmbeddingUnavailableError, embed
 from app.semantic.vector_store import search_similar
-from app.validation.allowlist import check_insert, insert_columns
+from app.validation.allowlist import check_insert, insert_columns, insert_returns_id
 from app.validation.syntax import check_syntax
 
 logger = logging.getLogger(__name__)
@@ -105,16 +110,16 @@ async def write_dlq(
 ) -> bool:
     """Write a failed record to dlq_ingestion_failures.
 
-    Called from this module and from ddl_node's DDL-level dead letter
-    (master decision 25) — the DLQ SQL itself lives only here.
+    Called from this module and, through dead_letter(), from ddl_node and
+    execution_node — the DLQ SQL itself lives only here.
 
     Args:
         target_table:      Intended destination table.
         payload:           Original payload (never modified).
         failure_reason:    TYPE_CONFLICT | VALIDATION_REJECTED |
                            MAX_RETRIES_EXCEEDED | CONSTRAINT_VIOLATION |
-                           SHADOW_COLUMN_EXISTS | LLM_CIRCUIT_OPEN |
-                           LLM_UNAVAILABLE (the last three from ddl_node)
+                           LLM_CIRCUIT_OPEN | LLM_UNAVAILABLE |
+                           VALUE_NOT_KEPT
         pg_error_message:  PostgreSQL error string.
         pg_traceback:      Full traceback.
         retry_count:       Actual heal_attempts made (not max_retries).
@@ -171,6 +176,41 @@ async def write_dlq(
         return False
 
 
+async def dead_letter(
+    target_table: str, payload: dict, failure_reason: str, terminal_reason: str
+) -> dict:
+    """Dead-letter a payload whose INSERT was never tried; return the terminal state fields.
+
+    One dlq_ingestion_failures row on a fresh pool connection (clean transaction).  If it
+    cannot be written — write_dlq returns False, or no connection is available — a CRITICAL
+    is logged and terminal_reason is prefixed ``DLQ_WRITE_FAILED:``; terminal_status stays
+    DLQ.  Never raises.
+    """
+    written = False
+    try:
+        async with get_connection() as conn:
+            written = await write_dlq(
+                target_table=target_table,
+                payload=payload,
+                failure_reason=failure_reason,
+                pg_error_message=terminal_reason,
+                pg_traceback=None,
+                retry_count=0,
+                last_attempted_sql=None,
+                rag_context_used=[],
+                conn=conn,
+            )
+    except Exception as exc:  # noqa: BLE001 — the DLQ outcome must still be returned
+        logger.critical(
+            "dead_letter: could not record DLQ row for %s — no connection (%s)",
+            target_table, type(exc).__name__,
+        )
+    return {
+        "terminal_status": "DLQ",
+        "terminal_reason": dlq_terminal_reason(terminal_reason, written),
+    }
+
+
 # ── DLQ bypass check ──────────────────────────────────────────────────────────
 
 def should_bypass_healing(
@@ -183,6 +223,7 @@ def should_bypass_healing(
       1. validation_failure_stage == "ALLOWLIST"
       2. pg_error_code == "23505"  (unique violation)
       3. pg_error_code == "23503"  (foreign key violation)
+      4. the INSERT ran but did not keep a value (ValueNotKeptError)
 
     Args:
         execution_error:          The InsertExecutionError to inspect.
@@ -193,6 +234,9 @@ def should_bypass_healing(
     """
     if validation_failure_stage == "ALLOWLIST":
         return True, "VALIDATION_REJECTED"
+
+    if isinstance(execution_error, ValueNotKeptError):
+        return True, "VALUE_NOT_KEPT"
 
     code = getattr(execution_error, "pg_error_code", None)
     if code in _DLQ_BYPASS_CODES:
@@ -363,22 +407,19 @@ async def run_healing_loop(
             target_table, payload, pg_error, pg_traceback,
         )
 
-    # ── Step 6: Execute rewritten INSERT ─────────────────────────────────────
-    rewritten_stmt = InsertStatement(
-        sql=rewritten_sql,
-        bound_values=list(payload.values()),  # LLM should have used correct cols
-    )
-
-    # Safer: rebuild bound_values from schema column order to match the LLM SQL.
-    try:
-        rebuilt_stmt = await _rebuild_statement_from_sql(
-            rewritten_sql, target_table, payload, conn
+    if not insert_returns_id(rewritten_sql):
+        logger.warning("run_healing_loop: rewritten SQL does not end with RETURNING id")
+        heal_attempts += 1
+        return _maybe_dlq(
+            heal_attempts, max_retries, rewritten_sql, rag_dicts,
+            target_table, payload, pg_error, pg_traceback,
         )
-    except Exception:
-        rebuilt_stmt = rewritten_stmt
+
+    # ── Step 6: Execute rewritten INSERT ─────────────────────────────────────
+    stmt = await _rebuild_statement_from_sql(rewritten_sql, target_table, payload, conn)
 
     try:
-        inserted_id = await execute_insert(rebuilt_stmt, conn)
+        inserted_id = await execute_verified_insert(stmt, target_table, payload, conn)
         logger.info(
             "run_healing_loop: healing succeeded on attempt %d — id=%s",
             heal_attempts + 1, inserted_id,
@@ -480,7 +521,7 @@ async def _rebuild_statement_from_sql(
     """
     try:
         return InsertStatement(
-            sql=sql, bound_values=[payload.get(c) for c in insert_columns(sql)]
+            sql=sql, bound_values=[bind_value(payload.get(c)) for c in insert_columns(sql)]
         )
     except Exception:
         # Fallback: rebuild entirely from information_schema
@@ -498,7 +539,7 @@ async def bypass_to_dlq(
 ) -> dict:
     """Write directly to DLQ without attempting healing.
 
-    Used for bypass conditions: ALLOWLIST failure, 23505, 23503.
+    Used for bypass conditions: ALLOWLIST failure, 23505, 23503, VALUE_NOT_KEPT.
 
     Returns updated state fields.
     """
@@ -516,9 +557,13 @@ async def bypass_to_dlq(
         conn=conn,
     )
 
+    reason = f"DLQ bypass: {failure_reason}"
+    if isinstance(execution_error, ValueNotKeptError):
+        reason = f"{reason} — {execution_error.message}"
+
     return {
         "heal_attempts": heal_attempts,
         "last_heal_sql": last_sql,
         "terminal_status": "DLQ",
-        "terminal_reason": dlq_terminal_reason(f"DLQ bypass: {failure_reason}", written),
+        "terminal_reason": dlq_terminal_reason(reason, written),
     }

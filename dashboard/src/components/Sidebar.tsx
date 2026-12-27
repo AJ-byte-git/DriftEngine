@@ -50,6 +50,15 @@ export default function Sidebar() {
     (reviewData?.pending_migrations.length ?? 0) +
     (reviewData?.unresolved_dlq.length ?? 0)
 
+  // RUNNING jobs: only `total` is wanted, so the page is one job long.
+  const { data: running, isError: runningFailed } = useQuery({
+    queryKey: ['jobs', 'running-count'],
+    queryFn: ({ signal }) => api.listJobs('RUNNING', { limit: 1 }, signal),
+    refetchInterval: 30_000,
+    networkMode: 'always',
+  })
+  const runningCount = runningFailed ? 0 : (running?.total ?? 0) // no badge for a stale count
+
   const dbOk = health?.database === 'ok'
   const apiOk = health?.api === 'ok'
   const allOk = dbOk && apiOk
@@ -68,11 +77,10 @@ export default function Sidebar() {
       {/* Navigation */}
       <nav className="flex-1 px-3 py-4 space-y-1">
         {NAV_ITEMS.map(({ to, label, Icon, badgeKey }) => {
-          // 'jobs' is a static 0 until Phase 6 wires the RUNNING-job count
           const badge =
-            badgeKey === 'review' && reviewCount > 0 ? reviewCount
-            : badgeKey === 'jobs' ? 0
-            : null
+            badgeKey === 'review' ? reviewCount
+            : badgeKey === 'jobs' ? runningCount
+            : 0
 
           return (
             <NavLink
@@ -92,7 +100,7 @@ export default function Sidebar() {
                 <>
                   <Icon size={16} className={isActive ? 'text-white' : 'text-gray-500'} />
                   <span className="flex-1">{label}</span>
-                  {badge !== null && (
+                  {badge > 0 && (
                     <span className={[
                       'rounded-full px-1.5 py-0.5 text-xs font-bold tabular-nums',
                       isActive

@@ -336,15 +336,16 @@ few-shot examples when prompting the LLM, so it improves over time.
 
 ### Scenario D5 — TYPE_WIDENING (Safe Type Promotion)
 
-**What it demonstrates:** A column already exists in the schema but the incoming
-value has a broader type. The system recognises this as a safe widening (e.g.
-`INTEGER → BIGINT`, `VARCHAR → TEXT`) and automatically generates an
-`ALTER COLUMN TYPE` statement. No LLM call needed.
+**What it demonstrates:** A column already exists in the schema but cannot hold the
+incoming value, and a wider type can. The system recognises this as a safe widening
+(e.g. `INTEGER → BIGINT`, `VARCHAR → TEXT`) and automatically generates an
+`ALTER COLUMN TYPE` statement. No LLM call needed. A value that fits never changes
+the column.
 
 **Why this matters:** As data grows, integer columns overflow and varchar columns
 get too short. The system handles this invisibly without human intervention.
 
-**Payload — D5a (integer to BIGINT widening on subscriptions):**
+**Payload — D5a (more decimals than the column has, on subscriptions):**
 ```json
 {
   "table": "subscriptions",
@@ -353,22 +354,21 @@ get too short. The system handles this invisibly without human intervention.
     "plan_name": "Enterprise Plus",
     "status": "active",
     "billing_cycle": "annual",
-    "plan_amount": 9999.00,
+    "plan_amount": 9999.12345,
     "started_at": "2026-09-24T13:00:00Z",
     "renews_at": "2027-09-24T13:00:00Z"
   }
 }
 ```
 
-> Note: If `plan_amount` column is currently `numeric` and the incoming value
-> is a float, the widening matrix will handle the safe promotion automatically.
-> Run this after first sending a payload that bootstraps the table with a
-> narrower type if needed.
+> Note: `plan_amount` is `NUMERIC(18,4)` and the value has five decimals. With
+> `9999.00` the value fits and nothing is altered. The column is widened once; to
+> repeat the demo, use a fresh table.
 
 **Expected trace:**
-- Inspector → `TYPE_WIDENING` for any column where safe widening applies
+- Inspector → `plan_amount: TYPE_WIDENING`
 - Semantic → skipped (TYPE_WIDENING does not require semantic analysis)
-- DDL → `ALTER TABLE subscriptions ALTER COLUMN {col} TYPE {new_type}` (rule-based)
+- DDL → `ALTER TABLE subscriptions ALTER COLUMN plan_amount TYPE NUMERIC` (rule-based)
 - Validation → passes
 - Execution → DDL committed, INSERT succeeds
 - **Terminal: SUCCESS**
@@ -393,7 +393,7 @@ get too short. The system handles this invisibly without human intervention.
 ```
 
 **Expected trace:**
-- Inspector → `legacy_crm_id: TYPE_WIDENING` (existing `character varying` → incoming `TEXT` — safe widening)
+- Inspector → `legacy_crm_id: TYPE_WIDENING` (100 characters into `VARCHAR(64)` → `TEXT` — safe widening)
 - DDL → `ALTER TABLE tenants ALTER COLUMN legacy_crm_id TYPE TEXT` (rule-based)
 - Validation → passes all 3 checks
 - Execution → DDL committed, INSERT succeeds
@@ -404,9 +404,11 @@ get too short. The system handles this invisibly without human intervention.
 ### Scenario D6 — TYPE_CONFLICT (Incompatible Type Change)
 
 **What it demonstrates:** A column exists with an incompatible type — for example,
-a `BIGINT` column receives a string value. This cannot be safely widened. The full
-semantic pipeline runs, the LLM proposes a resolution (typically adding a shadow
-column or widening to TEXT), and the entry is flagged for human review.
+a `BIGINT` column receives the string `"unknown"`. This cannot be safely widened. The
+full semantic pipeline runs, and the LLM proposes a resolution (typically adding a
+shadow column or widening to TEXT). The proposal is recorded for human review and not
+executed; the payload is kept in the dead-letter queue. (A string that holds a whole
+number, such as `"42"`, fits the column and is simply stored.)
 
 **Why this matters:** Prevents silent data corruption. The system never automatically
 narrows a type or drops data. It flags the conflict and waits for a human decision
@@ -435,9 +437,10 @@ visible in the Review Queue.
 - Semantic → all 3 layers run
 - DDL → LLM proposes resolution (e.g. `ADD COLUMN login_count_text TEXT`) — `requires_human_review: true`
 - Validation → passes
-- Execution → DDL applied with `status: PENDING_REVIEW` in schema_migration_log
-- Review Queue → entry appears under Pending Migrations
-- **Terminal: PENDING_REVIEW or DLQ** (depends on whether INSERT can proceed)
+- Execution → proposal logged with `status: PENDING_REVIEW` in schema_migration_log; no DDL and no INSERT is executed
+- Review Queue → entry appears under Pending Migrations, and the payload under Unresolved DLQ (`TYPE_CONFLICT`)
+- **Terminal: DLQ**
+- Send it again → DLQ without an LLM call, because a proposal for `login_count` is already waiting
 
 ---
 
@@ -461,9 +464,8 @@ visible in the Review Queue.
 - Semantic → runs (conflict triggers full pipeline)
 - DDL → LLM proposes shadow column or widen to TEXT — `requires_human_review: true`
 - Validation → passes
-- Execution → DDL applied, INSERT attempted
-- If INSERT fails → Healing loop begins (up to 3 retries)
-- **Terminal: PENDING_REVIEW or DLQ**
+- Execution → proposal logged as `PENDING_REVIEW`; no DDL and no INSERT is executed, so healing never runs
+- **Terminal: DLQ**
 
 ---
 
@@ -586,8 +588,8 @@ in a single HTTP call — no manual `ALTER TABLE` required.
 
 ### Scenario O3 — PENDING_REVIEW (Type Conflict Flagged for Human Review)
 
-**What it demonstrates:** The system detects a type conflict, the LLM generates a
-resolution DDL, it gets applied to the schema, but the entry is flagged as
+**What it demonstrates:** The system detects a type conflict and the LLM generates a
+resolution DDL. It is **not** applied to the schema: it is recorded as
 `PENDING_REVIEW` in `schema_migration_log` and appears in the Review Queue
 dashboard page. A human must Approve or Reject it.
 
@@ -612,13 +614,15 @@ dashboard page. A human must Approve or Reject it.
 **Expected outcome:**
 - Inspector → `login_count: TYPE_CONFLICT`
 - LLM proposes a resolution — `requires_human_review: true`
-- DDL executed, `schema_migration_log.status = PENDING_REVIEW`
+- DDL not executed, `schema_migration_log.status = PENDING_REVIEW`
 - Review Queue page shows the entry under "Pending Migrations"
-- Overview stat card "Pending Review" increments
-- **Terminal: PENDING_REVIEW**
+- Overview stat card "Pending Review" increments (not if D6a already left a proposal
+  for `login_count` waiting: then the payload is dead-lettered without a new one)
+- **Terminal: DLQ** (the payload is kept under "Unresolved DLQ")
 
 **After the demo:** Navigate to Review Queue → click Approve → enter a name →
-the entry moves to APPLIED. Stat card resets.
+the entry moves to APPLIED. Stat card resets. Approving only records the decision: the
+DDL is not run, and the payload stays in the dead-letter queue.
 
 ---
 
@@ -642,7 +646,7 @@ the entry moves to APPLIED. Stat card resets.
 - `plan_amount` is `numeric` in DB, `"negotiated"` infers TEXT → `TYPE_CONFLICT`
 - LLM-generated DDL flagged for review
 - Entry visible in Review Queue
-- **Terminal: PENDING_REVIEW or DLQ** (if INSERT fails after DDL)
+- **Terminal: DLQ**
 
 ---
 
@@ -657,7 +661,14 @@ the original payload is preserved in `dlq_ingestion_failures` — zero data loss
 the full error, traceback, all retry SQLs, and the RAG context used — making
 manual diagnosis straightforward.
 
-**Payload — O4a (bad value that cannot be coerced — users):**
+**Setup:** a value of the wrong type never reaches the INSERT (see D6), so add a rule
+that the inspector does not know about:
+
+```sql
+ALTER TABLE users ADD CONSTRAINT demo_login_count CHECK (login_count >= 0);
+```
+
+**Payload — O4a (value that breaks a CHECK constraint — users):**
 ```json
 {
   "table": "users",
@@ -668,7 +679,7 @@ manual diagnosis straightforward.
     "role": "member",
     "account_status": "active",
     "email_verified": false,
-    "login_count": "not-a-number",
+    "login_count": -1,
     "created_at": "2026-09-24T18:00:00Z",
     "updated_at": "2026-09-24T18:00:00Z"
   }
@@ -676,38 +687,17 @@ manual diagnosis straightforward.
 ```
 
 **Expected outcome:**
-- Inspector → `login_count: TYPE_CONFLICT` or if shadow column exists, INSERT fails at DB level
+- Inspector → `NO_DRIFT` (`-1` fits the integer column), INSERT fails at DB level
 - Healing Agent embeds the error, retrieves top-3 similar DLQ records from pgvector
 - LLM rewrites INSERT up to 3×
-- All rewrites fail (value `"not-a-number"` cannot go into `bigint`)
-- Payload written to `dlq_ingestion_failures` with full context
+- All rewrites fail: one that keeps `-1` breaks the constraint, and one that changes it is
+  rolled back because the row does not hold the payload's value
+- Payload written to `dlq_ingestion_failures` with `failure_reason: MAX_RETRIES_EXCEEDED`,
+  `retry_count: 3` and `rag_context_used`
 - Review Queue shows DLQ entry under "Unresolved DLQ"
 - **Terminal: DLQ**
 
----
-
-**Payload — O4b (type-incompatible value — invoices):**
-```json
-{
-  "table": "invoices",
-  "payload": {
-    "subscription_id": 1,
-    "tenant_id": 1,
-    "amount_due": "pending-approval",
-    "status": "pending",
-    "issued_at": "2026-09-24T18:30:00Z",
-    "due_at": "2026-10-24T18:30:00Z"
-  }
-}
-```
-
-**Expected outcome:**
-- `amount_due` is `double precision`, `"pending-approval"` is TEXT → `TYPE_CONFLICT`
-- LLM generates shadow column or widen proposal
-- INSERT attempted — `"pending-approval"` cannot coerce to numeric type
-- Healing loop runs 3 retries, all fail
-- DLQ entry saved with `retry_count: 3`, `rag_context_used` populated
-- **Terminal: DLQ**
+**Clean up:** `ALTER TABLE users DROP CONSTRAINT demo_login_count;`
 
 **After the demo:** Navigate to Review Queue → "Unresolved DLQ" column → click
 Mark Resolved → enter name → entry removed from queue. `dlq_count` stat resets.
@@ -724,39 +714,29 @@ same HTTP request.
 **Why this matters:** Shows the system is truly self-healing, not just
 self-diagnosing. The pgvector memory makes each retry smarter than the last.
 
-**Payload — O5a (force a healing scenario via a fresh table):**
+**Payload — O5a (a required column is missing — users):**
 ```json
 {
-  "table": "orders_heal_test",
+  "table": "users",
   "payload": {
-    "order_id": 1001,
-    "customer_email": "heal@test.example",
-    "total_amount": 199.99,
-    "placed_at": "2026-09-24T19:00:00Z"
+    "tenant_id": 1,
+    "full_name": "Heal Demo User",
+    "email": "heal@demo.example",
+    "role": "member",
+    "account_status": "active",
+    "email_verified": true,
+    "login_count": 0,
+    "created_at": "2026-09-24T19:00:00Z"
   }
 }
 ```
 
-Then immediately send:
-
-```json
-{
-  "table": "orders_heal_test",
-  "payload": {
-    "order_id": 1002,
-    "customer_email": "heal2@test.example",
-    "total_amount": "free-trial",
-    "placed_at": "2026-09-24T19:05:00Z"
-  }
-}
-```
-
-**Expected outcome on second payload:**
-- `total_amount` is now `double precision`, incoming is TEXT → TYPE_CONFLICT
-- LLM proposes resolution, schema updated
-- INSERT fails — `"free-trial"` into numeric
+**Expected outcome:**
+- Inspector → `NO_DRIFT`
+- INSERT fails — `updated_at` is `NOT NULL` and has no default
 - Healing begins: embeds error, retrieves RAG context
-- LLM rewrites INSERT targeting shadow column
+- LLM rewrites the INSERT, e.g. with `now()` for `updated_at`. A rewrite is kept only if
+  every value ends up in the column of its own key
 - If rewrite succeeds → **Terminal: SUCCESS**
 - If all retries fail → **Terminal: DLQ**
 - Either way, Execution Trace shows all heal attempts and last rewritten SQL
