@@ -75,16 +75,28 @@ async def _write_log(
     )
 
 
-async def pending_review_columns(table_name: str, conn: AsyncConnection) -> set[str]:
-    """The columns of *table_name* that have a proposal waiting for review."""
+async def reviewed_columns(
+    table_name: str, conn: AsyncConnection
+) -> tuple[set[str], set[str]]:
+    """(pending, rejected) columns of *table_name*: a proposal waits for review / was rejected.
+
+    Only proposals that were never executed count: they have a column_name, and only an LLM
+    type change (LLM_GENERATED) is rejected without having run.
+    """
     cur = await conn.execute(
         """
-        SELECT DISTINCT column_name FROM schema_migration_log
-        WHERE table_name = %s AND status = 'PENDING_REVIEW' AND column_name IS NOT NULL
+        SELECT DISTINCT column_name, status FROM schema_migration_log
+        WHERE table_name = %s AND column_name IS NOT NULL
+          AND (status = 'PENDING_REVIEW'
+               OR (status = 'ROLLED_BACK' AND drift_type = 'LLM_GENERATED'))
         """,
         (table_name,),
     )
-    return {row[0] for row in await cur.fetchall()}
+    rows = await cur.fetchall()
+    return (
+        {column for column, status in rows if status == "PENDING_REVIEW"},
+        {column for column, status in rows if status == "ROLLED_BACK"},
+    )
 
 
 async def record_for_review(

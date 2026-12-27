@@ -12,12 +12,13 @@ Orchestration per DriftItem:
   - TYPE_WIDENING   → rule_engine.generate_alter_column_ddl()
   - NEW_NESTED      → llm_agent.generate_nested_ddl()  [requires_human_review=False]
   - TYPE_CONFLICT   → llm_agent.generate_conflict_ddl() [requires_human_review=True],
-                      unless a proposal for the column is already PENDING_REVIEW
+                      unless a proposal for the column is already PENDING_REVIEW or was
+                      rejected
 
 A payload with a TYPE_CONFLICT is always dead-lettered and nothing is executed for it, so
 only its conflicts get a proposal.  A valid proposal is recorded for review by
-execution_node.  If every conflicting column already has one waiting, this node
-dead-letters the payload itself, without an LLM call.
+execution_node.  If every conflicting column already has one waiting or rejected, this
+node dead-letters the payload itself, without an LLM call.
 
 One DDLProposal per DriftItem — never batched.
 LLM output wrapped in DDLProposal before being returned to state.
@@ -43,6 +44,7 @@ Rules:
 """
 
 import logging
+from dataclasses import replace
 
 from app.agent.llm_agent import (
     LLMCircuitOpenError,
@@ -53,7 +55,7 @@ from app.agent.llm_agent import (
 )
 from app.agent.rule_engine import DDLProposal, generate_rule_based_ddl
 from app.db.connection import get_connection
-from app.execution.ddl_runner import pending_review_columns
+from app.execution.ddl_runner import reviewed_columns
 from app.gateway.idempotency import ddl_dedup
 from app.graph.state import GraphState
 from app.healing.loop import dead_letter
@@ -64,14 +66,14 @@ from app.semantic.naming_conventions import apply_layer1_to_all
 logger = logging.getLogger(__name__)
 
 
-async def _awaiting_review(table_name: str) -> set[str]:
-    """Columns with a proposal waiting for review; none if the log cannot be read."""
+async def _reviewed(table_name: str) -> tuple[set[str], set[str]]:
+    """(pending, rejected) columns; none of either if the log cannot be read."""
     try:
         async with get_connection() as conn:
-            return await pending_review_columns(table_name, conn)
+            return await reviewed_columns(table_name, conn)
     except Exception as exc:
-        logger.warning("_awaiting_review: query failed — %s", exc)
-        return set()
+        logger.warning("_reviewed: query failed — %s", exc)
+        return set(), set()
 
 
 async def _dead_letter(
@@ -146,12 +148,17 @@ async def ddl_node(state: GraphState) -> GraphState:
     # ── TYPE_CONFLICT: only the conflicts need a proposal, and only once ─────
     items = drift_report.drift_items
     if drift_report.conflicts:
-        awaiting = await _awaiting_review(target_table)
-        items = [i for i in drift_report.conflicts if i.column_name not in awaiting]
+        pending, rejected = await _reviewed(target_table)
+        items = [i for i in drift_report.conflicts
+                 if i.column_name not in pending | rejected]
+        drift_report = replace(drift_report, rejected=[
+            i.column_name for i in drift_report.conflicts if i.column_name in rejected
+        ])
+        state = {**state, "drift_report": drift_report}     # for execution_node's reason
         if not items:
             logger.info(
-                "ddl_node: every conflict in %s already has a proposal waiting for review "
-                "— routing to DLQ without an LLM call", target_table,
+                "ddl_node: every conflict in %s has a proposal waiting for review or "
+                "rejected — routing to DLQ without an LLM call", target_table,
             )
             return await _dead_letter(
                 state, [], "TYPE_CONFLICT",

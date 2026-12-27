@@ -154,16 +154,13 @@ class TestConflict:
         assert [r[0] for r in await _log(orders)] == ["amount", "amount_usd"]
         assert len(await _dlq(orders)) == 2
 
-    @pytest.mark.parametrize("status", ["APPLIED", "ROLLED_BACK"])
-    async def test_a_reviewed_proposal_no_longer_blocks(
-        self, orders, client, no_heal, llm, status,
-    ):
+    async def test_an_applied_change_does_not_block(self, orders, client, no_heal, llm):
         await _send(client, orders, {"amount": "x"})
-        await _query("UPDATE schema_migration_log SET status = %s WHERE table_name = %s",
-                     status, orders)
+        await _query("UPDATE schema_migration_log SET status = 'APPLIED' "
+                     "WHERE table_name = %s", orders)
         await _send(client, orders, {"amount": "x"})
         assert llm.await_count == 2
-        assert [r[1] for r in await _log(orders)] == [status, "PENDING_REVIEW"]
+        assert [r[1] for r in await _log(orders)] == ["APPLIED", "PENDING_REVIEW"]
 
     async def test_another_table_is_not_affected(self, orders, client, no_heal, llm):
         await _query("INSERT INTO schema_migration_log (table_name, column_name, "
@@ -181,6 +178,89 @@ def test_the_prompt_asks_only_for_a_type_change():
     prompt = PROMPT_TYPE_CONFLICT
     assert "ALTER COLUMN {column_name} TYPE" in prompt
     assert "shadow" not in prompt.lower() and "ADD COLUMN" not in prompt
+
+
+async def _add_row(table: str, column: str | None, status: str,
+                   drift_type: str = "LLM_GENERATED") -> None:
+    await _query("INSERT INTO schema_migration_log (table_name, column_name, "
+                 "ddl_statement, drift_type, status) VALUES (%s, %s, 'x', %s, %s)",
+                 table, column, drift_type, status)
+
+
+REJECTED = ("TYPE_CONFLICT: amount is numeric, got TEXT. A proposed change to amount was "
+            "rejected; nothing was executed.")
+
+
+class TestRejection:
+
+    async def test_a_rejected_proposal_is_not_made_again(
+        self, orders, client, no_heal, llm,
+    ):
+        await _send(client, orders, {"amount": "x"})
+        [(row,)] = await _query(
+            "SELECT id FROM schema_migration_log WHERE table_name = %s", orders)
+        r = await client.patch(f"/dashboard/migration/{row}/review",
+                               json={"action": "reject", "reviewer_name": "sam"})
+        assert r.status_code == 200, r.text
+
+        for value in ("x", "waived"):
+            body = await _send(client, orders, {"amount": value, "brand_new": 1})
+            assert body["terminal_status"] == "DLQ"
+            assert body["terminal_reason"] == REJECTED
+        assert body["trace_ddl"] is None and body["trace_validation"] is None
+        assert llm.await_count == 1
+        assert [r[1] for r in await _log(orders)] == ["ROLLED_BACK"]
+        assert await _types(orders) == ORDERS
+        assert [(r[0], r[2]["amount"]) for r in await _dlq(orders)] == [
+            ("TYPE_CONFLICT", "x"), ("TYPE_CONFLICT", "x"), ("TYPE_CONFLICT", "waived")]
+
+        # A value the column holds still goes in.
+        body = await _send(client, orders, {"amount": 5})
+        assert body["terminal_status"] == "SUCCESS", body["terminal_reason"]
+
+    async def test_rejected_and_a_newer_pending_row(self, orders, client, no_heal, llm):
+        """Versions that forgot a rejection could leave both."""
+        await _add_row(orders, "amount", "ROLLED_BACK")
+        await _add_row(orders, "amount", "PENDING_REVIEW")
+        body = await _send(client, orders, {"amount": "x"})
+        assert body["terminal_reason"] == REJECTED
+        llm.assert_not_awaited()
+        assert [r[1] for r in await _log(orders)] == ["ROLLED_BACK", "PENDING_REVIEW"]
+
+    async def test_rejected_and_new_conflicts_in_one_payload(
+        self, orders, client, no_heal, llm,
+    ):
+        await _add_row(orders, "amount", "ROLLED_BACK")
+        body = await _send(client, orders, {"amount": "x", "amount_usd": "y"})
+        assert body["terminal_reason"] == (
+            "TYPE_CONFLICT: amount is numeric, got TEXT, amount_usd is bigint, got TEXT. "
+            "A proposed change to amount was rejected. The proposed change is waiting for "
+            "review; nothing was executed.")
+        assert [c.kwargs["item"].column_name for c in llm.await_args_list] == ["amount_usd"]
+        assert [r[:2] for r in await _log(orders)] == [
+            ("amount", "ROLLED_BACK"), ("amount_usd", "PENDING_REVIEW")]
+
+    async def test_rejected_and_pending_conflicts_in_one_payload(
+        self, orders, client, no_heal, llm,
+    ):
+        await _add_row(orders, "amount", "ROLLED_BACK")
+        await _add_row(orders, "amount_usd", "PENDING_REVIEW")
+        body = await _send(client, orders, {"amount": "x", "amount_usd": "y"})
+        assert body["terminal_reason"].endswith(
+            "A proposed change to amount was rejected. A proposed change is already "
+            "waiting for review; nothing was executed.")
+        llm.assert_not_awaited()
+
+    @pytest.mark.parametrize("column,drift_type", [
+        (None, "LLM_GENERATED"),            # older versions: the DDL had run
+        ("amount", "TYPE_WIDENING"),        # an executed change, marked rolled back
+    ])
+    async def test_a_rolled_back_change_that_had_run_is_not_a_rejection(
+        self, orders, client, no_heal, llm, column, drift_type,
+    ):
+        await _add_row(orders, column, "ROLLED_BACK", drift_type)
+        await _send(client, orders, {"amount": "x"})
+        assert llm.await_count == 1
 
 
 class TestUnchangedPaths:
