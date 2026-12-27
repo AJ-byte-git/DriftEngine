@@ -187,6 +187,7 @@ class TestSuccessShape:
         assert body["trace_healing"] is None
         assert body["trace_memory"] == {"memory_written": True}
         assert "Idempotent-Replayed" not in r.headers
+        assert (await client.get(f"/jobs/{r.headers['X-Job-ID']}")).json()["result"] == body
         assert await _rows(table) == 1
 
     def test_response_model_fields_are_exactly_the_old_ones(self):
@@ -412,6 +413,8 @@ class TestIdempotency:
         assert third.headers["Idempotent-Replayed"] == "true"
         assert second.json() == first.json() == third.json()
         assert set(second.json()) == RESPONSE_KEYS
+        # A replay is about the first job, and says so.
+        assert first.headers["X-Job-ID"] == second.headers["X-Job-ID"] == third.headers["X-Job-ID"]
         assert spy.calls == 1
         assert await _rows(table) == 1                 # inserted once
 
@@ -531,6 +534,7 @@ class TestIdempotency:
         r = await client.post("/ingest/sync", json=_body(table), headers=h)
         assert r.status_code == 500
         assert set(r.json()) == {"detail", "job_id"} and "graph blew up" in r.json()["detail"]
+        assert r.headers["X-Job-ID"] == r.json()["job_id"]
         spy.fail_with = None
         r = await client.post("/ingest/sync", json=_body(table), headers=h)
         assert r.status_code == 200 and "Idempotent-Replayed" not in r.headers

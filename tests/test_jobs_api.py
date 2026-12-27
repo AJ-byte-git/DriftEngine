@@ -102,6 +102,7 @@ class TestSyncTimeout:
         spy.delay = 0.6
         r = await client.post("/ingest/sync", json=_body(table))
         assert r.status_code == 504
+        assert r.headers["X-Job-ID"] == r.json()["job_id"]
         assert set(r.json()) == {"detail", "job_id"} and r.json()["job_id"] in r.json()["detail"]
         assert (await _finished(client, r.json()["job_id"]))["status"] == "SUCCESS"
         assert await _rows(table) == 1
