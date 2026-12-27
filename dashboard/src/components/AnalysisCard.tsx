@@ -82,6 +82,7 @@ export default function AnalysisCard({ analysis, initialFull }: AnalysisCardProp
           <button
             onClick={() => void handleExpand()}
             disabled={loading}
+            aria-expanded={expanded}
             className="ml-auto flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300 transition-colors
                        disabled:opacity-50"
           >

@@ -468,7 +468,7 @@ If 429 seen — wait 60 seconds, retry Step 1 once. If still failing — report 
 
 **What this tests:** `amount` column exists as `NUMERIC(18,4)`. Incoming payload sends `"amount": "pending"` — a string. Inspector detects `TYPE_CONFLICT`. SemanticAgent + LLM run. `requires_human_review: True`. The proposal is logged as `PENDING_REVIEW` and not executed. Payload routed to `dlq_ingestion_failures`. Row NOT inserted into `orders`, and the columns of `orders` do not change.
 
-**Expected terminal status:** `DLQ`. (`PENDING_REVIEW` means that the LLM's proposal failed validation: nothing is logged or dead-lettered. Send the payload again.)
+**Expected terminal status:** `DLQ`. (If the LLM's proposal fails validation, the status is still `DLQ` and the payload is dead-lettered, but no `PENDING_REVIEW` entry is logged and `terminal_reason` says `Validation failed`. Send the payload again to get a proposal.)
 **Manual verification required after this scenario** — DLQ records need human review per design.
 
 **LLM called:** Yes — Groq proposes conflict resolution

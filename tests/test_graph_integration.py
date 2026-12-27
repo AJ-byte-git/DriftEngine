@@ -320,8 +320,8 @@ class TestScenario4TypeConflict:
 
         state = _base_state("int_orders_s4", {"amount": "pending"})
         result = await compiled.ainvoke(state)
-        # DLQ, or PENDING_REVIEW if the LLM's proposal fails validation
-        assert result["terminal_status"] in ("PENDING_REVIEW", "DLQ")
+        # Also DLQ if the LLM's proposal fails validation.
+        assert result["terminal_status"] == "DLQ"
         assert result["memory_written"] is True
         # Whatever the LLM proposed, nothing was executed.
         async with db_connection.get_connection() as conn:

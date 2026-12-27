@@ -66,6 +66,9 @@ class DriftReport:
     target_table: str
     drift_items: list[DriftItem] = field(default_factory=list)
 
+    # Conflicting columns whose proposed change a reviewer rejected (set by ddl_node).
+    rejected: list[str] = field(default_factory=list)
+
     @property
     def has_drift(self) -> bool:
         return any(i.drift_type != DriftType.NO_DRIFT for i in self.drift_items)
@@ -84,11 +87,18 @@ class DriftReport:
         return [i for i in self.drift_items if i.drift_type == DriftType.TYPE_CONFLICT]
 
     def conflict_reason(self, outcome: str) -> str:
-        """The terminal_reason of a payload dead-lettered as TYPE_CONFLICT (no values)."""
+        """The terminal_reason of a payload dead-lettered as TYPE_CONFLICT (no values).
+
+        *outcome* is about the columns that were not rejected; it is left out if all were.
+        """
         columns = ", ".join(
             f"{i.column_name} is {i.existing_pg_type}, got {i.inferred_pg_type}"
             for i in self.conflicts
         )
+        if self.rejected:
+            said = f"A proposed change to {', '.join(self.rejected)} was rejected"
+            all_rejected = len(self.rejected) == len(self.conflicts)
+            outcome = said if all_rejected else f"{said}. {outcome}"
         return f"TYPE_CONFLICT: {columns}. {outcome}; nothing was executed."
 
 

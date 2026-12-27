@@ -163,7 +163,7 @@ export const NESTED_JSON_STEPS: ScenarioStep[] = [
   ),
 ]
 
-/** A type conflict whose proposal fails validation: PENDING_REVIEW. */
+/** A type conflict: the proposal is held for review and the payload dead-lettered. */
 export const TYPE_CONFLICT_STEPS: ScenarioStep[] = [
   step(
     'Source A ingests payload',
@@ -189,16 +189,22 @@ export const TYPE_CONFLICT_STEPS: ScenarioStep[] = [
     'ddl',
     ['ddl'],
     ['ddl__validation'],
-    'TYPE_CONFLICT never uses the DDL dedup cache. No shadow column for amount yet. LLM path (Groq, then Gemini). Example proposal: ALTER TABLE target ADD COLUMN amount TEXT. llm_generated: true, requires_human_review: true.',
+    'TYPE_CONFLICT never uses the DDL dedup cache. No proposal for amount is waiting or was rejected, so the LLM is asked (Groq, then Gemini). Example proposal: ALTER TABLE target ALTER COLUMN amount TYPE TEXT. llm_generated: true, requires_human_review: true.',
   ),
   step(
     'validation',
     ['validation'],
-    ['validation__memory'],
-    'Stage 1 SYNTAX — OK. Stage 2 ALLOWLIST — OK. Stage 3 SCHEMA_DIFF: column amount already exists — FAILED. terminal_status: PENDING_REVIEW. Routes to memory. A conflict proposal that passes all three stages is not executed either: it is recorded as PENDING_REVIEW, and the payload goes to the dead-letter queue.',
+    ['validation__execution'],
+    'Stage 1 SYNTAX: pglast AST parse — OK. Stage 2 ALLOWLIST: a type conflict may only propose ALTER COLUMN TYPE — OK. Stage 3 SCHEMA_DIFF: amount is still bigint, and TEXT holds every bigint exactly — OK. passed: True. Routes to execution.',
+  ),
+  step(
+    'execution (held for review)',
+    ['execution', 'pg-primary'],
+    ['execution__memory', 'execution__pg-primary'],
+    'The proposal needs a human, so nothing is executed: no DDL and no INSERT. It is recorded in schema_migration_log as PENDING_REVIEW, and the payload goes to the dead-letter queue as TYPE_CONFLICT. terminal_status: DLQ. Routes to memory.',
   ),
   memoryStep(
-    'Writes to vector_drift_memory: DRIFT_EVENT with outcome PENDING_REVIEW. No DDL ran and the row was not inserted. memory_written: True.',
+    'Writes to vector_drift_memory: DLQ_RECORD and DRIFT_EVENT with outcome DLQ. The table is unchanged and the proposal waits in the Review Queue. memory_written: True.',
   ),
 ]
 
@@ -214,7 +220,8 @@ export const SCENARIO_OUTCOMES: Readonly<
 > = {
   flat_json: { successNodeId: 'memory' },
   nested_json: { successNodeId: 'memory' },
-  type_conflict: { errorNodeId: 'validation' },
+  // Red on the last node, as when a tracked job ends in DLQ (pipeline-tracking.ts).
+  type_conflict: { errorNodeId: 'memory' },
 }
 
 // A mistyped id would only show up as a step that lights nothing, so fail loudly.

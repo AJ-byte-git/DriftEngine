@@ -9,7 +9,7 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import toast from 'react-hot-toast'
-import { reviewApi } from '../api/client'
+import { apiErrorMessage, conflictDetail, reviewApi } from '../api/client'
 import CopyButton from '../components/CopyButton'
 import ReviewModal, { type ReviewAction } from '../components/ReviewModal'
 import { Skeleton } from '../components/Skeleton'
@@ -45,6 +45,7 @@ interface ModalState {
   action: ReviewAction
   id: number
   description: string
+  unrun?: boolean
 }
 
 // ── Paginator component ───────────────────────────────────────────────────────
@@ -166,14 +167,24 @@ export default function ReviewQueue() {
         await reviewApi.resolveDLQ(modal.id, { reviewer_name: reviewerName })
         toast.success(`DLQ #${modal.id} resolved by ${reviewerName}`)
       }
-      await queryClient.invalidateQueries({ queryKey: ['review-pending'] })
-      await queryClient.invalidateQueries({ queryKey: ['stats'] })
+      await refreshQueue()
       setModal(null)
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'Action failed')
+      const refusal = conflictDetail(err)
+      toast.error(refusal ?? apiErrorMessage(err))
+      // A refusal means the list is out of date, and retrying would be refused again.
+      if (refusal !== null) {
+        await refreshQueue()
+        setModal(null)
+      }
     } finally {
       setSubmitting(false)
     }
+  }
+
+  async function refreshQueue() {
+    await queryClient.invalidateQueries({ queryKey: ['review-pending'] })
+    await queryClient.invalidateQueries({ queryKey: ['stats'] })
   }
 
   return (
@@ -249,6 +260,7 @@ export default function ReviewQueue() {
                         setModal({
                           type: 'migration', action: 'reject',
                           id: m.id, description: m.ddl_statement,
+                          unrun: m.approvable === false,
                         })
                       }
                     />
@@ -321,6 +333,7 @@ export default function ReviewQueue() {
         <ReviewModal
           action={modal.action}
           description={modal.description}
+          unrun={modal.unrun}
           onConfirm={handleConfirm}
           onCancel={() => setModal(null)}
           loading={submitting}
@@ -341,6 +354,9 @@ interface MigrationCardProps {
 }
 
 function MigrationCard({ migration: m, onApprove, onReject }: MigrationCardProps) {
+  const approvable = m.approvable !== false
+  const reasonId = `approve-blocked-${m.id}`
+
   return (
     <li className="rounded-[10px] bg-[var(--c-bg-surface)] border border-amber-900/40 overflow-hidden">
       {/* Top bar */}
@@ -377,7 +393,7 @@ function MigrationCard({ migration: m, onApprove, onReject }: MigrationCardProps
                           max-h-20">
             {m.ddl_statement}
           </pre>
-          <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             <CopyButton text={m.ddl_statement} />
           </div>
         </div>
@@ -392,9 +408,12 @@ function MigrationCard({ migration: m, onApprove, onReject }: MigrationCardProps
         <div className="flex gap-2">
           <button
             onClick={onApprove}
+            disabled={!approvable}
+            aria-describedby={approvable ? undefined : reasonId}
             className="flex items-center gap-1.5 rounded-lg bg-green-700/30 border border-green-700
                        px-3 py-1.5 text-xs font-medium text-green-300
-                       hover:bg-green-700/50 transition-colors"
+                       enabled:hover:bg-green-700/50 transition-colors
+                       disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <CheckCircle2 size={12} /> Approve
           </button>
@@ -407,6 +426,12 @@ function MigrationCard({ migration: m, onApprove, onReject }: MigrationCardProps
             <XCircle size={12} /> Reject
           </button>
         </div>
+
+        {!approvable && (
+          <p id={reasonId} className="text-xs text-amber-300">
+            Approving is not available yet: this change has not been run.
+          </p>
+        )}
       </div>
     </li>
   )
@@ -467,7 +492,7 @@ function DLQCard({ entry, onResolve }: DLQCardProps) {
                             max-h-20">
               {entry.last_attempted_sql}
             </pre>
-            <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+            <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
               <CopyButton text={entry.last_attempted_sql} />
             </div>
           </div>
@@ -476,6 +501,7 @@ function DLQCard({ entry, onResolve }: DLQCardProps) {
         {/* Expandable payload */}
         <button
           onClick={() => setShowPayload((v) => !v)}
+          aria-expanded={showPayload}
           className="text-xs text-gray-600 hover:text-gray-400 transition-colors"
         >
           {showPayload ? '▼ Hide payload' : '▶ Raw payload'}
@@ -493,6 +519,7 @@ function DLQCard({ entry, onResolve }: DLQCardProps) {
           <>
             <button
               onClick={() => setShowTrace((v) => !v)}
+              aria-expanded={showTrace}
               className="text-xs text-gray-600 hover:text-gray-400 transition-colors"
             >
               {showTrace ? '▼ Hide traceback' : '▶ Traceback'}

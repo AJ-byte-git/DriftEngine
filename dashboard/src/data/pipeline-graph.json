@@ -353,7 +353,7 @@
       "source": "execution",
       "target": "memory",
       "colorToken": "storage",
-      "label": "terminal: SUCCESS"
+      "label": "SUCCESS / DLQ"
     },
     {
       "source": "healing",
@@ -373,7 +373,7 @@
       "source": "execution",
       "target": "pg-primary",
       "colorToken": "storage",
-      "label": "DDL + INSERT",
+      "label": "DDL + INSERT / DLQ",
       "sourceHandle": "s-bottom",
       "targetHandle": "t-top"
     },

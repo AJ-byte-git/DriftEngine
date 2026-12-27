@@ -53,7 +53,7 @@
 | **Cross-Table Semantic Awareness** | Infers FK relationships and naming pattern links across tables, surfaced as schema suggestions |
 | **JSONB Fallback** | Routes nested arrays and volatile objects to PostgreSQL JSONB columns |
 | **Safe Type Widening** | Automatically promotes compatible types (e.g. INT → BIGINT, VARCHAR → TEXT), only when the column cannot hold the value |
-| **Type Conflict Review** | A type change proposed by the LLM is recorded as `PENDING_REVIEW` and never executed; the payload goes to the dead-letter queue |
+| **Type Conflict Review** | A type change proposed by the LLM is recorded as `PENDING_REVIEW` and never executed; the payload goes to the dead-letter queue. A rejected change is not proposed again |
 | **Mandatory Validation Layer** | Every DDL or SQL proposal passes syntax check, allowlist gate, and schema diff confirmation |
 | **Explicit Column Mapping** | INSERT statements built with explicit column-to-value mapping — never `json_populate_record` |
 | **Self-Healing Loop** | Captures tracebacks, queries RAG for similar past failures, rewrites SQL, retries up to 3× |
@@ -489,18 +489,25 @@ All vector memory lives in PostgreSQL via the `pgvector` extension.
 - LLM output is raw text — not executed until Validation Layer clears it
 - `requires_human_review: True` for all `TYPE_CONFLICT` proposals: these are never executed, even when valid
 
-An `ALTER COLUMN ... TYPE` runs only if it keeps every value the column can hold (to `TEXT`, `INT` → `BIGINT`, `REAL` → `DOUBLE PRECISION`, a longer `VARCHAR`, ...), and `USING` may only cast the column straight to the new type. Any other type change fails validation: the job ends in `PENDING_REVIEW`, and nothing is logged or dead-lettered.
+An `ALTER COLUMN ... TYPE` runs only if it keeps every value the column can hold (to `TEXT`, `INT` → `BIGINT`, `REAL` → `DOUBLE PRECISION`, a longer `VARCHAR`, ...), and `USING` may only cast the column straight to the new type. Any other type change fails validation and is neither run nor logged. In a type conflict the payload is dead-lettered (see below); otherwise the job ends in `PENDING_REVIEW` without a dead-letter row.
 
 ### Type Conflicts — proposed, never executed
 
 A `TYPE_CONFLICT` is a value that the existing column cannot hold exactly and that no safe widening makes room for (see [What counts as drift](#what-counts-as-drift-on-an-existing-column)).
 
-1. The LLM proposes one change per conflicting column: widen it to `TEXT`, or add a shadow column `{col}_{suffix}`.
+1. The LLM proposes one lossless `ALTER COLUMN ... TYPE` per conflicting column, usually to `TEXT`. There are no shadow columns: nothing would write the value into a second column, so validation refuses `ADD COLUMN` for a conflict.
 2. A proposal that passes validation is written to `schema_migration_log` with `status: PENDING_REVIEW`. It is not executed, cached or remembered as validated DDL.
 3. The payload goes to the dead-letter queue with `failure_reason: TYPE_CONFLICT`, and the job ends in `DLQ`. Nothing else in that payload is executed either, such as an `ADD COLUMN` for a new key.
 4. While a proposal for the same table and column is `PENDING_REVIEW`, further conflicts on that column go straight to the dead-letter queue without an LLM call.
+5. Once a proposal is rejected, the column gets no new one: further conflicts on it are dead-lettered without an LLM call, and the `terminal_reason` says that the change was rejected.
+6. A proposal that fails validation (syntax, allowlist or schema diff) is neither run nor recorded. The payload is still dead-lettered as `TYPE_CONFLICT` and the job ends in `DLQ`; `terminal_reason` carries the validation reason. With nothing recorded, the next conflict on the column asks the LLM again.
 
-Approving or rejecting a proposal (`PATCH /dashboard/migration/{id}/review`) only changes the log row's `status` and `reviewed_by`. **Approving does not run the DDL.** After either action, the next conflict on that column gets a new proposal.
+A review (`PATCH /dashboard/migration/{id}/review`) only changes the log row's `status` and `reviewed_by`; it runs no DDL. Only a `PENDING_REVIEW` row can be reviewed, otherwise the answer is 409.
+
+- **Reject** (`ROLLED_BACK`) works for every pending row.
+- **Approve** (`APPLIED`) is refused with 409 for a proposal that has not been executed, because approving cannot run it yet. It works for `PENDING_REVIEW` rows written by older versions, whose DDL had already run.
+
+`GET /dashboard/review/pending` marks each pending migration with `approvable` (`false` for an unexecuted proposal).
 
 ---
 
@@ -518,7 +525,7 @@ Three-stage gate — short-circuit on first failure:
 
 Schema diff is skipped for INSERT rewrites from HealingAgent (syntax + allowlist only).
 
-On failure: return `ValidationResult(passed=False, terminal_status="PENDING_REVIEW", terminal_reason=...)`. Do not write to DB. Route to memory → END.
+On failure: the node returns a failed `ValidationResult` with `terminal_status` and `terminal_reason`, and routes to memory → END; nothing is executed. A `TYPE_CONFLICT` proposal ends in `DLQ`, with one dead-letter row (`failure_reason: TYPE_CONFLICT`). Any other ends in `PENDING_REVIEW` and writes nothing to the database.
 
 ---
 
@@ -771,6 +778,7 @@ All read responses, errors included, carry `X-Data-Source: replica` and `X-Repli
 | Existing column, safe widening | No | No | `ALTER COLUMN TYPE` |
 | Existing column, type conflict | All 3 layers | Yes (RAG-informed) | Record proposal as `PENDING_REVIEW` (not executed) → DLQ |
 | Same conflict, proposal already pending | All 3 layers | No | DLQ |
+| Same conflict, proposal was rejected | All 3 layers | No | DLQ (reason: rejected) |
 | INSERT execution failure | Layer 2 (DLQ RAG) | Yes (RAG-informed) | Rewrite SQL → retry up to 3× → DLQ |
 | Column absent from payload | No | No | `NULL` bound |
 | Column absent N consecutive runs | No | No | `STALE_COLUMN_CANDIDATE` flag |
@@ -846,21 +854,21 @@ Failed payloads written to `dlq_ingestion_failures`:
 
 ## Schema Version History
 
-Every structural change, and every proposed one waiting for review, is logged in `schema_migration_log`:
+Every structural change, and every proposed one (waiting for review or rejected), is logged in `schema_migration_log`:
 
 | Column | Type | Description |
 |---|---|---|
 | `id` | BIGSERIAL | Primary key |
 | `applied_at` | TIMESTAMPTZ | DDL execution time; for `PENDING_REVIEW`, when it was proposed |
 | `table_name` | TEXT | Target table |
-| `column_name` | TEXT | Payload key the DDL is for (NULL in old rows) |
+| `column_name` | TEXT | Payload key the DDL is for (NULL in old rows, whose DDL had run) |
 | `ddl_statement` | TEXT | Exact DDL executed or proposed |
 | `drift_type` | TEXT | `ADDITIVE_SCALAR`, `TYPE_WIDENING`, `JSONB_FALLBACK`, `LLM_GENERATED` |
 | `triggered_by_payload` | JSONB | Payload that caused drift |
 | `llm_generated` | BOOLEAN | Whether LLM produced this DDL |
 | `semantic_note` | TEXT | Cross-table hints or Layer 1 override notes |
 | `rag_context_used` | JSONB | RAG examples used in DDL generation |
-| `status` | TEXT | `APPLIED`; `PENDING_REVIEW` (proposed, not executed); after a review `APPLIED` or `ROLLED_BACK`, which does not run or undo any DDL |
+| `status` | TEXT | `APPLIED`; `PENDING_REVIEW` (proposed, not executed); `ROLLED_BACK` (rejected). A review runs and undoes no DDL, so an unexecuted proposal cannot be approved |
 | `reviewed_by` | TEXT | NULL until manually signed off |
 
 ---
@@ -1052,6 +1060,8 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 **Expected:** `amount` → `TYPE_CONFLICT` (column `NUMERIC(18,4)`, incoming `TEXT`). SemanticAnalysisAgent retrieves past conflict resolutions. LLM proposes resolution. `requires_human_review: True`. The proposal is logged with `status: PENDING_REVIEW` and not executed: the table is unchanged. Payload → DLQ with `failure_reason: TYPE_CONFLICT`; terminal status `DLQ`. MemoryAgent writes `DLQ_RECORD`.
 
 **Repeat:** `{ "order_id": 1005, "amount": "waived" }` → DLQ with `TYPE_CONFLICT` again, without an LLM call or a second proposal. `{ "order_id": 1006, "amount": 50 }` and `"amount": "50.00"` fit the column and succeed.
+
+**Review:** approving the proposal gets 409. After rejecting it, `"amount": "waived"` → DLQ with a reason that says the change was rejected, again without an LLM call.
 
 ### Scenario 5 — Self-Healing with RAG Context
 **Payload:** Passes inspection but fails at INSERT (value exceeds constraint).

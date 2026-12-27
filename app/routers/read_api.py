@@ -421,7 +421,7 @@ class DriftSummary(BaseModel):
     migrations: MigrationCounts
     dlq: DlqCounts
     stale_column_candidates: int
-    tables: list[TableDrift]            # the 50 most recently migrated
+    tables: list[TableDrift]            # the 50 most recently migrated; proposals never run are not counted
 
 
 @router.get(
@@ -452,6 +452,7 @@ async def drift_summary() -> dict:
             "SELECT count(*) FROM column_presence_log WHERE status = 'STALE_COLUMN_CANDIDATE'"
         )
         stale = (await cur.fetchone())[0]
+        # A proposal that waits for review or was rejected never ran (ddl_runner).
         tables = await _rows(
             conn,
             """
@@ -460,6 +461,8 @@ async def drift_summary() -> dict:
             FROM schema_migration_log
             WHERE table_name <> ALL(%s) AND NOT starts_with(table_name, 'pg_')
               AND status <> 'PENDING_REVIEW'
+              AND NOT (status = 'ROLLED_BACK' AND column_name IS NOT NULL
+                       AND drift_type = 'LLM_GENERATED')
             GROUP BY table_name
             ORDER BY max(applied_at) DESC, table_name
             LIMIT 50

@@ -40,6 +40,13 @@ export function isNotFound(err: unknown): boolean {
   return axios.isAxiosError(err) && err.response?.status === 404
 }
 
+/** The API's `detail` for a 409: the action was refused, and this says why. */
+export function conflictDetail(err: unknown): string | null {
+  if (!axios.isAxiosError<{ detail?: unknown }>(err) || err.response?.status !== 409) return null
+  const detail = err.response.data?.detail
+  return typeof detail === 'string' && detail ? detail : null
+}
+
 /** One line for the user: the API's own `detail` when it sent one. */
 export function apiErrorMessage(err: unknown): string {
   if (!axios.isAxiosError<{ detail?: unknown }>(err)) {

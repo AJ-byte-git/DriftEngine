@@ -70,6 +70,30 @@
   --xy-controls-button-background-color-hover-default: var(--c-bg-node-active);
   --xy-controls-button-color-default:   var(--c-text-secondary);
   --xy-controls-button-border-color-default: var(--c-border);
+  --xy-attribution-background-color-default: var(--c-bg-surface);
+}
+
+/* The library's credit stays visible, drawn like the rest of the canvas chrome. */
+.react-flow__attribution {
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+.react-flow__attribution a {
+  color: var(--c-text-secondary);
+}
+.react-flow__attribution a:hover {
+  color: var(--c-text-primary);
+}
+
+/* React Flow removes the outline from focused nodes, and the pane clips its own. */
+.react-flow__node.selectable:focus-visible > div {
+  outline: 3px solid var(--c-text-primary);
+  outline-offset: 3px;
+}
+.react-flow:focus-visible {
+  outline: 2px solid var(--c-accent-hover);
+  outline-offset: -2px;
 }
 
 @layer base {
@@ -255,5 +279,9 @@
     animation: none;
     stroke-dasharray: none;
     opacity: 0.5;
+  }
+  /* Spinners and pulses always sit next to text that says what they mean. */
+  .animate-spin, .animate-pulse {
+    animation: none;
   }
 }

@@ -406,7 +406,7 @@ get too short. The system handles this invisibly without human intervention.
 **What it demonstrates:** A column exists with an incompatible type — for example,
 a `BIGINT` column receives the string `"unknown"`. This cannot be safely widened. The
 full semantic pipeline runs, and the LLM proposes a resolution (typically adding a
-shadow column or widening to TEXT). The proposal is recorded for human review and not
+widening to TEXT). The proposal is recorded for human review and not
 executed; the payload is kept in the dead-letter queue. (A string that holds a whole
 number, such as `"42"`, fits the column and is simply stored.)
 
@@ -435,7 +435,7 @@ visible in the Review Queue.
 **Expected trace:**
 - Inspector → `login_count: TYPE_CONFLICT` (existing `bigint`, incoming `TEXT`)
 - Semantic → all 3 layers run
-- DDL → LLM proposes resolution (e.g. `ADD COLUMN login_count_text TEXT`) — `requires_human_review: true`
+- DDL → LLM proposes resolution (e.g. `ALTER TABLE users ALTER COLUMN login_count TYPE TEXT`) — `requires_human_review: true`
 - Validation → passes
 - Execution → proposal logged with `status: PENDING_REVIEW` in schema_migration_log; no DDL and no INSERT is executed
 - Review Queue → entry appears under Pending Migrations, and the payload under Unresolved DLQ (`TYPE_CONFLICT`)
@@ -462,7 +462,7 @@ visible in the Review Queue.
 **Expected trace:**
 - Inspector → `amount_due: TYPE_CONFLICT` (existing `double precision`, incoming `TEXT`)
 - Semantic → runs (conflict triggers full pipeline)
-- DDL → LLM proposes shadow column or widen to TEXT — `requires_human_review: true`
+- DDL → LLM proposes widening to TEXT — `requires_human_review: true`
 - Validation → passes
 - Execution → proposal logged as `PENDING_REVIEW`; no DDL and no INSERT is executed, so healing never runs
 - **Terminal: DLQ**
@@ -591,7 +591,7 @@ in a single HTTP call — no manual `ALTER TABLE` required.
 **What it demonstrates:** The system detects a type conflict and the LLM generates a
 resolution DDL. It is **not** applied to the schema: it is recorded as
 `PENDING_REVIEW` in `schema_migration_log` and appears in the Review Queue
-dashboard page. A human must Approve or Reject it.
+dashboard page. A human can reject it; approving is not available yet, because the change has not been run.
 
 **Payload — O3a (string into BIGINT on users):**
 ```json
@@ -620,9 +620,10 @@ dashboard page. A human must Approve or Reject it.
   for `login_count` waiting: then the payload is dead-lettered without a new one)
 - **Terminal: DLQ** (the payload is kept under "Unresolved DLQ")
 
-**After the demo:** Navigate to Review Queue → click Approve → enter a name →
-the entry moves to APPLIED. Stat card resets. Approving only records the decision: the
-DDL is not run, and the payload stays in the dead-letter queue.
+**After the demo:** Navigate to Review Queue → click Reject → enter a name →
+the entry leaves the queue as ROLLED_BACK. Stat card resets. Approve is disabled: the DDL
+has not been run. The payload stays in the dead-letter queue, and later conflicts on the
+column are dead-lettered without a new proposal.
 
 ---
 
@@ -793,7 +794,7 @@ After running the payloads above, walk through each dashboard page:
 - Two-column layout — Pending Migrations (left) | Unresolved DLQ (right)
 - Amber badge on sidebar showing total count
 - Pagination — 10 entries per column
-- Click Approve → modal with name input → toast confirmation
+- Click Approve → modal with name input → toast confirmation (disabled for a change that has not been run)
 - Click Reject → amber warning about no auto-rollback
 - Click Mark Resolved on DLQ entry → entry disappears
 

@@ -439,13 +439,17 @@ class TestDdlTarget:
         for name in ("ingestion_jobs", "pg_class"):
             assert not check_ddl_target(f"ALTER TABLE {name} ADD COLUMN c TEXT", name, "c").passed
 
-    def test_shadow_column_only_when_allowed(self):
+    def test_a_type_conflict_may_only_change_the_column_type(self):
+        sql = "ALTER TABLE t ALTER COLUMN amount TYPE TEXT"
+        assert check_ddl_target(sql, "t", "amount", type_change_only=True).passed
+        for bad in ("ALTER TABLE t ADD COLUMN amount TEXT",
+                    "ALTER TABLE t ADD COLUMN amount_text TEXT",
+                    "ALTER TABLE t ALTER COLUMN amount_text TYPE TEXT"):
+            assert not check_ddl_target(bad, "t", "amount", type_change_only=True).passed
+
+    def test_no_shadow_column(self):
         sql = "ALTER TABLE t ADD COLUMN amount_text TEXT"
         assert not check_ddl_target(sql, "t", "amount").passed
-        assert check_ddl_target(sql, "t", "amount", allow_shadow=True).passed
-        for bad in ("ALTER TABLE t ADD COLUMN amounts TEXT",
-                    "ALTER TABLE t ALTER COLUMN amount_text TYPE TEXT"):
-            assert not check_ddl_target(bad, "t", "amount", allow_shadow=True).passed
 
 
 class TestInsertTarget:

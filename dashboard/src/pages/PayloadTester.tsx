@@ -362,6 +362,7 @@ export default function PayloadTester() {
         <div className="rounded-[10px] border border-[var(--c-border)] overflow-hidden">
           <button
             onClick={() => setExamplesOpen((o) => !o)}
+            aria-expanded={examplesOpen}
             className="w-full flex items-center justify-between px-4 py-3 bg-[var(--c-bg-surface)]
                        hover:bg-[var(--c-bg-elevated)] transition-colors text-sm font-medium text-gray-300"
           >
@@ -387,6 +388,7 @@ export default function PayloadTester() {
                   <button
                     key={cat}
                     onClick={() => setActiveCategory(cat)}
+                    aria-pressed={activeCategory === cat}
                     className={[
                       'rounded-md px-3 py-1 text-xs font-medium transition-colors',
                       activeCategory === cat
@@ -435,6 +437,7 @@ export default function PayloadTester() {
           {(['manual', 'file'] as InputMethod[]).map((m) => (
             <button
               key={m}
+              aria-pressed={method === m}
               onClick={() => {
                 setMethod(m)
                 setRawText('')
@@ -455,6 +458,7 @@ export default function PayloadTester() {
 
         {/* File method */}
         {method === 'file' && (
+          // The button is the keyboard way in; its click bubbles to the drop zone.
           <div
             onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
             onDragLeave={() => setDragging(false)}
@@ -464,13 +468,13 @@ export default function PayloadTester() {
               'cursor-pointer rounded-xl border-2 border-dashed px-6 py-12 text-center transition-colors',
               dragging
                 ? 'border-indigo-500 bg-indigo-950/30'
-                : 'border-gray-700 hover:border-gray-500 bg-gray-900/40',
+                : 'border-gray-700 hover:border-gray-500 bg-[color-mix(in_srgb,var(--c-bg-surface)_40%,transparent)]',
             ].join(' ')}
           >
-            <span className="flex flex-col items-center gap-2 text-sm text-gray-400">
+            <button type="button" className="mx-auto flex flex-col items-center gap-2 text-sm text-gray-400">
               <Upload size={24} className="text-gray-600" />
               {dragging ? 'Drop it!' : 'Drag & drop a .json file here, or click to browse'}
-            </span>
+            </button>
             <input
               ref={fileInputRef}
               type="file"
@@ -484,13 +488,14 @@ export default function PayloadTester() {
         {/* Manual method */}
         {method === 'manual' && (
           <textarea
+            aria-label="JSON payload"
             value={rawText}
             onChange={handleTextChange}
             rows={12}
             spellCheck={false}
             placeholder={`{\n  "table": "your_table_name",\n  "payload": { ... }\n}`}
-            className="w-full rounded-lg bg-gray-900 border border-gray-700 px-4 py-3
-                       font-mono text-sm text-gray-100 placeholder-gray-700
+            className="w-full rounded-lg bg-[var(--c-bg-elevated)] border border-[var(--c-border)] px-4 py-3
+                       font-mono text-sm text-gray-100 placeholder:text-[var(--c-text-secondary)]
                        focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
           />
         )}
@@ -622,6 +627,7 @@ export default function PayloadTester() {
             <div>
               <button
                 onClick={() => setRawCollapsed((c) => !c)}
+                aria-expanded={!rawCollapsed}
                 className="flex items-center gap-1.5 text-xs text-gray-600 hover:text-gray-400 transition-colors"
               >
                 {rawCollapsed

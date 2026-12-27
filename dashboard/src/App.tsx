@@ -1,14 +1,19 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { lazy } from 'react'
+import type { JSX } from 'react'
+import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { Toaster } from 'react-hot-toast'
+import PageBoundary from './components/PageBoundary'
 import Sidebar from './components/Sidebar'
-import Analysis from './pages/Analysis'
-import ExplorerHistory from './pages/ExplorerHistory'
-import JobQueue from './pages/JobQueue'
 import Overview from './pages/Overview'
-import PayloadTester from './pages/PayloadTester'
-import Pipeline from './pages/Pipeline'
-import ReviewQueue from './pages/ReviewQueue'
+
+// Only the landing page is in the first chunk; the rest load when first visited.
+const Analysis = lazy(() => import('./pages/Analysis'))
+const ExplorerHistory = lazy(() => import('./pages/ExplorerHistory'))
+const JobQueue = lazy(() => import('./pages/JobQueue'))
+const PayloadTester = lazy(() => import('./pages/PayloadTester'))
+const Pipeline = lazy(() => import('./pages/Pipeline'))
+const ReviewQueue = lazy(() => import('./pages/ReviewQueue'))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -20,6 +25,24 @@ const queryClient = new QueryClient({
   },
 })
 
+function Pages(): JSX.Element {
+  const { pathname } = useLocation()
+  return (
+    // Keyed, so a page that failed to load does not stay failed on the next one.
+    <PageBoundary key={pathname}>
+      <Routes>
+        <Route path="/" element={<Overview />} />
+        <Route path="/explorer" element={<ExplorerHistory />} />
+        <Route path="/tester" element={<PayloadTester />} />
+        <Route path="/analysis" element={<Analysis />} />
+        <Route path="/review" element={<ReviewQueue />} />
+        <Route path="/pipeline" element={<Pipeline />} />
+        <Route path="/jobs" element={<JobQueue />} />
+      </Routes>
+    </PageBoundary>
+  )
+}
+
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -27,15 +50,7 @@ export default function App() {
         <div className="flex h-screen overflow-hidden bg-gray-950">
           <Sidebar />
           <main className="flex-1 overflow-y-auto">
-            <Routes>
-              <Route path="/" element={<Overview />} />
-              <Route path="/explorer" element={<ExplorerHistory />} />
-              <Route path="/tester" element={<PayloadTester />} />
-              <Route path="/analysis" element={<Analysis />} />
-              <Route path="/review" element={<ReviewQueue />} />
-              <Route path="/pipeline" element={<Pipeline />} />
-              <Route path="/jobs" element={<JobQueue />} />
-            </Routes>
+            <Pages />
           </main>
         </div>
         <Toaster

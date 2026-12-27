@@ -40,7 +40,7 @@ export function SkeletonTable({ rows = 4, cols = 4 }: SkeletonTableProps) {
   return (
     <div className="rounded-lg border border-gray-800 overflow-hidden">
       {/* Header row */}
-      <div className="bg-gray-800/60 px-4 py-2.5 flex gap-6">
+      <div className="bg-[color-mix(in_srgb,var(--c-bg-elevated)_60%,transparent)] px-4 py-2.5 flex gap-6">
         {Array.from({ length: cols }).map((_, i) => (
           <Skeleton key={i} className="h-2.5 w-20" />
         ))}

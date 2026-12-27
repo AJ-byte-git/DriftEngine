@@ -238,12 +238,12 @@ def check_allowlist(sql: str) -> ValidationResult:
 
 
 def check_ddl_target(
-    sql: str, table: str, column: str, *, allow_shadow: bool = False
+    sql: str, table: str, column: str, *, type_change_only: bool = False
 ) -> ValidationResult:
     """``check_allowlist``, and *sql* is DDL for exactly *table*.*column*.
 
-    *allow_shadow* (TYPE_CONFLICT only) also permits adding ``{column}_{suffix}``, as
-    PROMPT_TYPE_CONFLICT allows.
+    *type_change_only* (TYPE_CONFLICT) refuses ADD COLUMN: nothing would write the value
+    into a second column, so it could not make the payload ingestible.
     """
     def check() -> None:
         operation, found_table, found_column = _inspect(sql)
@@ -251,10 +251,9 @@ def check_ddl_target(
             raise _Rejected("Expected ALTER TABLE, found INSERT")
         if found_table != table:
             raise _Rejected(f"DDL is for table {found_table!r}, expected {table!r}")
-        shadow = (
-            allow_shadow and operation == "ADD_COLUMN" and found_column.startswith(f"{column}_")
-        )
-        if not is_canonical_identifier(found_column) or not (found_column == column or shadow):
+        if type_change_only and operation != "ALTER_COLUMN_TYPE":
+            raise _Rejected("A type conflict may only be resolved by ALTER COLUMN ... TYPE")
+        if not is_canonical_identifier(found_column) or found_column != column:
             raise _Rejected(f"DDL is for column {found_column!r:.100}, expected {column!r:.100}")
 
     return _result(check)

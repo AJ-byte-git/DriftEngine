@@ -74,6 +74,9 @@ export default function JobTable({ jobs, selectedId, onSelect }: JobTableProps):
                   <button
                     type="button"
                     title={job.id}
+                    data-job-id={job.id}
+                    aria-label={`Open job ${shortId(job.id)}`}
+                    aria-haspopup="dialog"
                     className="whitespace-nowrap font-mono text-[var(--c-text-primary)] hover:underline"
                   >
                     {shortId(job.id)}

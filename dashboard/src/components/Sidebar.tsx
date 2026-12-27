@@ -75,7 +75,7 @@ export default function Sidebar() {
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 px-3 py-4 space-y-1">
+      <nav aria-label="Main" className="flex-1 px-3 py-4 space-y-1">
         {NAV_ITEMS.map(({ to, label, Icon, badgeKey }) => {
           const badge =
             badgeKey === 'review' ? reviewCount
@@ -108,6 +108,7 @@ export default function Sidebar() {
                         : 'bg-amber-500/20 text-amber-400 border border-amber-700',
                     ].join(' ')}>
                       {badge}
+                      <span className="sr-only">{badgeKey === 'jobs' ? ' running' : ' pending'}</span>
                     </span>
                   )}
                 </>

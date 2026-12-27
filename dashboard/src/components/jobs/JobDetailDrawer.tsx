@@ -1,7 +1,8 @@
 import { Workflow, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { JSX, ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useDialogFocus } from '../../hooks/useDialogFocus'
 import { useJobPolling } from '../../hooks/useJobPolling'
 import type { JobPollError } from '../../hooks/useJobPolling'
 import type { JobRecord } from '../../types'
@@ -11,7 +12,11 @@ import StatusBadge from './StatusBadge'
 interface JobDetailDrawerProps {
   /** The job's row in the list, or null to close. */
   job: JobRecord | null
+  /** Changes each time a row is opened: the drawer then takes the focus. */
+  focusRequest: number
   onClose: () => void
+  /** Where the focus returns if the row that opened the drawer has left the list. */
+  returnFocus: (jobId: string | undefined) => HTMLElement | null
 }
 
 interface DrawerView {
@@ -34,9 +39,15 @@ function Field({ label, children }: { label: string; children: ReactNode }): JSX
 
 /**
  * One job, sliding in over the right edge of the page. It starts from the list row
- * and follows GET /jobs/{id} while open. Closes with × or Escape.
+ * and follows GET /jobs/{id} while open. Closes with × or Escape. A non-modal dialog:
+ * the list stays usable beside it.
  */
-export default function JobDetailDrawer({ job, onClose }: JobDetailDrawerProps): JSX.Element {
+export default function JobDetailDrawer({
+  job,
+  focusRequest,
+  onClose,
+  returnFocus,
+}: JobDetailDrawerProps): JSX.Element {
   const navigate = useNavigate()
   const polled = useJobPolling(job?.id ?? null)
   const open = job !== null
@@ -60,11 +71,21 @@ export default function JobDetailDrawer({ job, onClose }: JobDetailDrawerProps):
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, onClose])
 
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const shownId = shown?.job.id
+  const fallback = useCallback(() => returnFocus(shownId), [returnFocus, shownId])
+  const dialog = useDialogFocus({ open, request: focusRequest, initialRef: closeRef, fallback })
+
   return (
-    <aside
+    <div
+      {...dialog}
+      role="dialog"
       aria-label="Job details"
-      className={`absolute inset-y-0 right-0 z-10 w-[400px] max-w-full overflow-y-auto border-l border-[var(--c-border)] bg-[var(--c-bg-surface)] shadow-2xl transition-[transform,visibility] duration-200 ease-out motion-reduce:transition-none ${
-        open ? 'visible translate-x-0' : 'invisible translate-x-full'
+      // Visibility is only transitioned on the way out, so the focus can move in at once.
+      className={`absolute inset-y-0 right-0 z-10 w-[400px] max-w-full overflow-y-auto border-l border-[var(--c-border)] bg-[var(--c-bg-surface)] shadow-2xl duration-200 ease-out motion-reduce:transition-none ${
+        open
+          ? 'visible translate-x-0 transition-transform'
+          : 'invisible translate-x-full transition-[transform,visibility]'
       }`}
     >
       {shown ? (
@@ -75,6 +96,7 @@ export default function JobDetailDrawer({ job, onClose }: JobDetailDrawerProps):
               <p className="mt-1 break-all font-mono text-[var(--c-text-primary)]">{shown.job.id}</p>
             </div>
             <button
+              ref={closeRef}
               type="button"
               onClick={onClose}
               aria-label="Close job details"
@@ -170,6 +192,6 @@ export default function JobDetailDrawer({ job, onClose }: JobDetailDrawerProps):
           )}
         </div>
       ) : null}
-    </aside>
+    </div>
   )
 }

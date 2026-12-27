@@ -7,7 +7,7 @@ was not kept exactly (session B6 follow-up).
   1. a column name chose a type that could not hold the value     → the value's type
   2. only a healed INSERT was read back                           → the first one too
      (the inspector now stops such a value first, test_type_conflicts.py)
-  3. LLM DDL could narrow a column that has data                  → PENDING_REVIEW
+  3. LLM DDL could narrow a column that has data                  → refused, never run
   4. of two equal keys in the JSON body the last one won          → 422
 
 Postgres: etl_test (localhost:5433).  Redis: DB 15 on localhost:6380.
@@ -377,14 +377,14 @@ async def _assert_untouched(table: str) -> None:
 
 
 @pytest.mark.parametrize("change", ["bigint", "text USING ratio::bigint::text"])
-async def test_llm_narrowing_is_held_for_review(table, client, monkeypatch, no_heal, change):
+async def test_llm_narrowing_is_refused(table, client, monkeypatch, no_heal, change):
     await _ratio(table)
     monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
         return_value=f"ALTER TABLE {table} ALTER COLUMN ratio TYPE {change}"))
     body = await _send(client, table, {"ratio": "n/a"})
 
-    assert body["terminal_status"] == "PENDING_REVIEW", body["terminal_reason"]
-    assert body["terminal_reason"].startswith("Validation failed (SCHEMA_DIFF)")
+    assert body["terminal_status"] == "DLQ", body["terminal_reason"]
+    assert "Validation failed (SCHEMA_DIFF) for ratio: " in body["terminal_reason"]
     assert body["trace_execution"] is None
     no_heal.assert_not_awaited()
     await _assert_untouched(table)

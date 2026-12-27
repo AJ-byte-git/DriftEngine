@@ -805,7 +805,11 @@ async def get_analysis(analysis_id: int) -> JSONResponse:
 
 @router.get("/review/pending", summary="All items awaiting review")
 async def review_pending() -> JSONResponse:
-    """Return all PENDING_REVIEW migration log entries and unresolved DLQ entries."""
+    """Return all PENDING_REVIEW migration log entries and unresolved DLQ entries.
+
+    A migration with `approvable: false` is a proposal that has not been executed: it can
+    be rejected but not approved.
+    """
     try:
         pool = get_pool()
         async with pool.connection() as conn:
@@ -814,7 +818,7 @@ async def review_pending() -> JSONResponse:
                 """
                 SELECT id, applied_at, table_name, ddl_statement,
                        drift_type, llm_generated, semantic_note,
-                       status, reviewed_by, rag_context_used
+                       status, reviewed_by, rag_context_used, column_name
                 FROM schema_migration_log
                 WHERE status = 'PENDING_REVIEW'
                 ORDER BY applied_at DESC
@@ -854,6 +858,8 @@ async def review_pending() -> JSONResponse:
             "status": r[7],
             "reviewed_by": r[8],
             "rag_context_used": r[9],
+            # column_name is set on proposals that were never executed; see review_migration.
+            "approvable": r[10] is None,
         }
         for r in migration_rows
     ]
@@ -892,13 +898,22 @@ class MigrationReviewRequest(BaseModel):
     reviewer_name: str   # name of the person reviewing
 
 
-@router.patch("/migration/{migration_id}/review", summary="Approve or reject a migration")
+@router.patch(
+    "/migration/{migration_id}/review",
+    summary="Approve or reject a migration",
+    responses={
+        404: {"description": "No such migration."},
+        409: {"description": "Not waiting for review, or approval of a change that has not run."},
+    },
+)
 async def review_migration(migration_id: int, body: MigrationReviewRequest) -> JSONResponse:
     """Set the row's status (approve → `APPLIED`, reject → `ROLLED_BACK`) and `reviewed_by`.
 
-    **Only the log row changes.**  A `PENDING_REVIEW` proposal has not been executed, and
-    approving it does not execute it: run `ddl_statement` yourself.  After either action the
-    next payload with the same type conflict gets a new proposal.
+    **Only the log row changes**: no DDL is run or undone.  Only a `PENDING_REVIEW` row can
+    be reviewed.  A proposal that has not been executed (`approvable: false` in
+    `/review/pending`) cannot be approved yet; it can be rejected, and its column then gets
+    no further proposals.  Rows from older versions, whose DDL had already run, can be
+    approved.  Anything else is refused with 409 and the row is left as it was.
     """
     if body.action not in ("approve", "reject"):
         raise HTTPException(
@@ -911,21 +926,32 @@ async def review_migration(migration_id: int, body: MigrationReviewRequest) -> J
             detail="reviewer_name must not be empty",
         )
 
-    new_status = "APPLIED" if body.action == "approve" else "ROLLED_BACK"
+    approving = body.action == "approve"
+    new_status = "APPLIED" if approving else "ROLLED_BACK"
+    current = None
 
     try:
         pool = get_pool()
         async with pool.connection() as conn:
+            # One statement checks and changes the row, so of two reviews only one wins.
+            # column_name is set on every proposal that was recorded without being
+            # executed; rows whose DDL had already run have none.
             cur = await conn.execute(
                 """
                 UPDATE schema_migration_log
                 SET status = %s, reviewed_by = %s
-                WHERE id = %s
+                WHERE id = %s AND status = 'PENDING_REVIEW'
+                  AND (column_name IS NULL OR NOT %s)
                 RETURNING id, status, reviewed_by
                 """,
-                (new_status, body.reviewer_name.strip(), migration_id),
+                (new_status, body.reviewer_name.strip(), migration_id, approving),
             )
             row = await cur.fetchone()
+            if row is None:
+                cur = await conn.execute(
+                    "SELECT status FROM schema_migration_log WHERE id = %s", (migration_id,)
+                )
+                current = await cur.fetchone()
 
     except Exception as exc:
         logger.error("review_migration failed id=%s: %s", migration_id, exc)
@@ -935,9 +961,19 @@ async def review_migration(migration_id: int, body: MigrationReviewRequest) -> J
         ) from exc
 
     if row is None:
+        if current is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Migration {migration_id} not found.",
+            )
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Migration {migration_id} not found.",
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Approving is not available yet: this change has not been run."
+                if current[0] == "PENDING_REVIEW"
+                else f"Migration {migration_id} is not waiting for review "
+                     f"(status {current[0]})."
+            ),
         )
 
     logger.info(

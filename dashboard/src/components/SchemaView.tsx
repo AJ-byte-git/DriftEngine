@@ -65,7 +65,7 @@ export default function SchemaView({ table, columns, rowCount }: SchemaViewProps
       <div className="overflow-x-auto rounded-lg border border-gray-800">
         <table className="min-w-full text-sm">
           <thead>
-            <tr className="bg-gray-800/60 text-left text-xs uppercase tracking-widest text-gray-500">
+            <tr className="bg-[color-mix(in_srgb,var(--c-bg-elevated)_60%,transparent)] text-left text-xs uppercase tracking-widest text-gray-500">
               <th className="px-4 py-2.5">#</th>
               <th className="px-4 py-2.5">Column</th>
               <th className="px-4 py-2.5">Type</th>
@@ -75,7 +75,7 @@ export default function SchemaView({ table, columns, rowCount }: SchemaViewProps
           </thead>
           <tbody className="divide-y divide-gray-800">
             {columns.map((col, idx) => (
-              <tr key={col.name} className="hover:bg-gray-800/30 transition-colors">
+              <tr key={col.name} className="hover:bg-[color-mix(in_srgb,var(--c-bg-elevated)_30%,transparent)] transition-colors">
                 {/* Ordinal */}
                 <td className="px-4 py-2.5 text-xs text-gray-400 tabular-nums">
                   {idx + 1}

@@ -104,6 +104,7 @@ function Step({ icon, label, status, isLast = false, children }: StepProps) {
         <button
           onClick={() => status !== 'skipped' && setOpen(o => !o)}
           disabled={status === 'skipped' || !children}
+          aria-expanded={children && status !== 'skipped' ? open : undefined}
           className="w-full flex items-center gap-2.5 px-4 py-2.5 text-left"
         >
           <span className={status === 'skipped' ? 'text-gray-700' : 'text-gray-400'}>

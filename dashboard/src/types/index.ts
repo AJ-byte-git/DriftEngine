@@ -251,6 +251,7 @@ export interface PendingMigration {
   status: string
   reviewed_by: string | null
   rag_context_used: Record<string, unknown>[] | null
+  approvable?: boolean // false: approving is refused; a missing field means true
 }
 
 export interface UnresolvedDLQ {

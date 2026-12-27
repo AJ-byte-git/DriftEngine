@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { api, apiErrorMessage } from '../api/client'
 import JobDetailDrawer from '../components/jobs/JobDetailDrawer'
@@ -30,6 +30,8 @@ export default function JobQueue(): JSX.Element {
   const [filter, setFilter] = useState<JobStatusFilter>('ALL')
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<JobRecord | null>(null)
+  const [openRequest, setOpenRequest] = useState(0) // bumped by each row click
+  const filterRef = useRef<HTMLSelectElement>(null)
   const [refreshing, setRefreshing] = useState(false) // by the button, not the timer
 
   const { data, error, isPlaceholderData, refetch } = useQuery({
@@ -57,6 +59,15 @@ export default function JobQueue(): JSX.Element {
   }
 
   const closeDrawer = useCallback(() => setSelected(null), [])
+  const openDrawer = (job: JobRecord): void => {
+    setSelected(job)
+    setOpenRequest((count) => count + 1)
+  }
+  const returnFocus = useCallback(
+    (jobId: string | undefined): HTMLElement | null =>
+      document.querySelector<HTMLElement>(`button[data-job-id="${jobId}"]`) ?? filterRef.current,
+    [],
+  )
   // The row as last listed; the clicked one once it has left the page.
   const drawerJob = selected && (data?.jobs.find((job) => job.id === selected.id) ?? selected)
 
@@ -70,6 +81,7 @@ export default function JobQueue(): JSX.Element {
               <label className="flex items-center gap-2 text-sm text-[var(--c-text-secondary)]">
                 Status
                 <select
+                  ref={filterRef}
                   value={filter}
                   onChange={(event) => {
                     if (!isFilter(event.target.value)) return
@@ -107,7 +119,7 @@ export default function JobQueue(): JSX.Element {
           {/* A failed first load has nothing to show but the error above. */}
           {data || !error ? (
             <div className={isPlaceholderData ? 'opacity-50' : undefined} aria-busy={!data || isPlaceholderData}>
-              <JobTable jobs={data?.jobs} selectedId={selected?.id ?? null} onSelect={setSelected} />
+              <JobTable jobs={data?.jobs} selectedId={selected?.id ?? null} onSelect={openDrawer} />
             </div>
           ) : null}
 
@@ -144,7 +156,12 @@ export default function JobQueue(): JSX.Element {
         </div>
       </div>
 
-      <JobDetailDrawer job={drawerJob} onClose={closeDrawer} />
+      <JobDetailDrawer
+        job={drawerJob}
+        focusRequest={openRequest}
+        onClose={closeDrawer}
+        returnFocus={returnFocus}
+      />
     </div>
   )
 }

@@ -122,6 +122,11 @@ export const PIPELINE_NODES: Node<CanvasNodeData>[] = graph.nodes.map((n) => {
     // MiniMap needs the (fixed, §4.2) node size up front to draw the nodes.
     initialWidth: NODE_WIDTH,
     initialHeight: NODE_HEIGHT,
+    // Each node is a button for keyboard and screen reader users. The label says
+    // "node" itself, so React Flow's role description is taken off.
+    ariaRole: 'button',
+    ariaLabel: `${n.label} node — ${LAYER_LABELS[n.layer]} layer`,
+    domAttributes: { 'aria-pressed': false, 'aria-roledescription': undefined },
     data: {
       label: n.label,
       sublabel: n.sublabel,
@@ -154,6 +159,7 @@ export const PIPELINE_EDGES: Edge<FlowEdgeData>[] = graph.edges.map((e) => {
     ...(sourceHandle ? { sourceHandle } : {}),
     ...(targetHandle ? { targetHandle } : {}),
     type: 'flowEdge',
+    ariaLabel: `Connection from ${NODE_LABELS.get(e.source)} to ${NODE_LABELS.get(e.target)}${label ? `: ${label}` : ''}`,
     data: {
       color,
       colorToken: e.colorToken,
