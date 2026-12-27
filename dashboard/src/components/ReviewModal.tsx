@@ -59,9 +59,14 @@ export default function ReviewModal({
   const inputRef = useRef<HTMLInputElement>(null)
   const { title, confirmLabel, confirmClass, Icon } = CONFIG[action]
 
-  // Auto-focus the name input when modal opens
+  // Auto-focus the name input when modal opens; on close, return to the button that
+  // opened it, if its card is still there.
   useEffect(() => {
+    const opener = document.activeElement
     inputRef.current?.focus()
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
+    }
   }, [])
 
   // Close on Escape
@@ -85,15 +90,21 @@ export default function ReviewModal({
       onClick={(e) => { if (e.target === e.currentTarget) onCancel() }}
     >
       {/* Panel */}
-      <div className="w-full max-w-md rounded-2xl bg-gray-900 border border-gray-700 shadow-2xl mx-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="review-modal-title"
+        className="w-full max-w-md rounded-2xl bg-gray-900 border border-gray-700 shadow-2xl mx-4"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800">
           <div className="flex items-center gap-2.5">
             <Icon size={16} className="text-gray-400" />
-            <h2 className="text-sm font-semibold text-white">{title}</h2>
+            <h2 id="review-modal-title" className="text-sm font-semibold text-white">{title}</h2>
           </div>
           <button
             onClick={onCancel}
+            aria-label="Close"
             className="text-gray-600 hover:text-gray-300 transition-colors"
           >
             <X size={16} />
@@ -132,11 +143,12 @@ export default function ReviewModal({
 
           {/* Reviewer name input */}
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-widest
+            <label htmlFor="reviewer-name" className="block text-xs font-semibold uppercase tracking-widest
                                text-gray-500 mb-1.5">
               Your name
             </label>
             <input
+              id="reviewer-name"
               ref={inputRef}
               type="text"
               value={name}

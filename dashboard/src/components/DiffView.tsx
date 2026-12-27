@@ -31,7 +31,7 @@ export default function DiffView({ entries, sentAt }: DiffViewProps) {
                             text-xs font-mono text-green-300 overflow-x-auto whitespace-pre-wrap">
               {entry.ddl_statement}
             </pre>
-            <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+            <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
               <CopyButton text={entry.ddl_statement} />
             </div>
           </div>

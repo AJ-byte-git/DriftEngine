@@ -142,6 +142,7 @@ export default function Overview() {
               Jump to database <ArrowRight size={13} />
             </span>
           <select
+            aria-label="Jump to database"
             className="rounded-md bg-gray-800 border border-gray-700 px-3 py-1.5 text-sm
                        text-gray-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             defaultValue=""

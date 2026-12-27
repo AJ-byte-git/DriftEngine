@@ -43,6 +43,7 @@ export default function TableSelector({
           <li key={t}>
             <button
               onClick={() => onChange(t)}
+              aria-pressed={selected === t}
               className={[
                 'w-full rounded-md px-3 py-1.5 text-left text-sm transition-colors',
                 selected === t

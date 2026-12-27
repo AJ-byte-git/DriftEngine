@@ -266,4 +266,8 @@
     stroke-dasharray: none;
     opacity: 0.5;
   }
+  /* Spinners and pulses always sit next to text that says what they mean. */
+  .animate-spin, .animate-pulse {
+    animation: none;
+  }
 }

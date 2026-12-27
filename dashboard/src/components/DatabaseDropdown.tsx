@@ -13,10 +13,11 @@ export default function DatabaseDropdown({
 }: DatabaseDropdownProps) {
   return (
     <div>
-      <label className="block text-xs font-semibold uppercase tracking-widest text-gray-500 mb-1.5">
+      <label htmlFor="explorer-database" className="block text-xs font-semibold uppercase tracking-widest text-gray-500 mb-1.5">
         Database
       </label>
       <select
+        id="explorer-database"
         value={selected}
         onChange={(e) => onChange(e.target.value)}
         disabled={loading}

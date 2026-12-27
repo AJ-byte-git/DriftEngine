@@ -377,7 +377,7 @@ function MigrationCard({ migration: m, onApprove, onReject }: MigrationCardProps
                           max-h-20">
             {m.ddl_statement}
           </pre>
-          <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             <CopyButton text={m.ddl_statement} />
           </div>
         </div>
@@ -467,7 +467,7 @@ function DLQCard({ entry, onResolve }: DLQCardProps) {
                             max-h-20">
               {entry.last_attempted_sql}
             </pre>
-            <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+            <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
               <CopyButton text={entry.last_attempted_sql} />
             </div>
           </div>
@@ -476,6 +476,7 @@ function DLQCard({ entry, onResolve }: DLQCardProps) {
         {/* Expandable payload */}
         <button
           onClick={() => setShowPayload((v) => !v)}
+          aria-expanded={showPayload}
           className="text-xs text-gray-600 hover:text-gray-400 transition-colors"
         >
           {showPayload ? '▼ Hide payload' : '▶ Raw payload'}
@@ -493,6 +494,7 @@ function DLQCard({ entry, onResolve }: DLQCardProps) {
           <>
             <button
               onClick={() => setShowTrace((v) => !v)}
+              aria-expanded={showTrace}
               className="text-xs text-gray-600 hover:text-gray-400 transition-colors"
             >
               {showTrace ? '▼ Hide traceback' : '▶ Traceback'}
