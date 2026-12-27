@@ -112,6 +112,7 @@ _STATUS_STYLES = {
     # yellow
     "PENDING_REVIEW": "warning", "STALE_COLUMN_CANDIDATE": "warning", "HALF_OPEN": "warning",
     # red
+    "DB_UNAVAILABLE": "error",
     "DLQ": "error", "FAILED": "error", "CRASHED": "error", "OPEN": "error",
     "ROLLED_BACK": "error",
     # dim
@@ -164,10 +165,10 @@ def emit(json_out: bool, data: Any, render: Callable[[], None]) -> None:
         render()
 
 
-async def _run_and_close(coro: Awaitable[None]) -> None:
+async def _run_and_close(coro: Awaitable[Any]) -> Any:
     """Await *coro*, then close the CLI pool (it is bound to this event loop)."""
     try:
-        await coro
+        return await coro
     finally:
         db = sys.modules.get("app.cli.db")  # never import it here: it needs settings
         if db is not None:
@@ -178,20 +179,21 @@ async def _run_and_close(coro: Awaitable[None]) -> None:
 
 
 def run_command(
-    impl: Callable[..., Awaitable[None]],
+    impl: Callable[..., Awaitable[Any]],
     *args: Any,
     json_out: bool = False,
     quiet: bool = False,
-) -> None:
+) -> Any:
     """Run ``impl(*args)`` under the standard CLI error policy (cli-agent.md §4).
 
+    Returns what *impl* returned.
     Ctrl+C → exit 0.  CliError / any other exception → one-line error on stderr
     (``{"error": …}`` with --json), exit 1.  No traceback ever reaches the user.
     """
     set_quiet(quiet)
     set_json_errors(json_out)
     try:
-        asyncio.run(_run_and_close(impl(*args)))
+        return asyncio.run(_run_and_close(impl(*args)))
     except KeyboardInterrupt:
         cprint("\n[muted]Interrupted.[/muted]")
         raise typer.Exit(0)
