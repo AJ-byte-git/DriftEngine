@@ -60,6 +60,7 @@ export default function ReviewModal({
 }: ReviewModalProps) {
   const [name, setName] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
   const { title, confirmLabel, confirmClass, Icon } = CONFIG[action]
 
   // Auto-focus the name input when modal opens; on close, return to the button that
@@ -72,10 +73,29 @@ export default function ReviewModal({
     }
   }, [])
 
-  // Close on Escape
+  // Saving disables the button that had the focus: keep it in the dialog.
+  useEffect(() => {
+    const active = document.activeElement
+    if (!dialogRef.current?.contains(active) || active?.matches(':disabled')) {
+      inputRef.current?.focus()
+    }
+  }, [loading])
+
+  // Escape closes. Tab wraps at both ends, and comes back if a click on plain text
+  // or the backdrop has left the focus outside.
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onCancel()
+      const dialog = dialogRef.current
+      if (e.key !== 'Tab' || !dialog) return
+      const controls = dialog.querySelectorAll<HTMLElement>('button:enabled, input:enabled')
+      const first = controls[0]
+      const last = controls[controls.length - 1]
+      const active = document.activeElement
+      if (!dialog.contains(active) || active === (e.shiftKey ? first : last)) {
+        e.preventDefault()
+        ;(e.shiftKey ? last : first)?.focus()
+      }
     }
     window.addEventListener('keydown', handleKey)
     return () => window.removeEventListener('keydown', handleKey)
@@ -94,6 +114,7 @@ export default function ReviewModal({
     >
       {/* Panel */}
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="review-modal-title"
