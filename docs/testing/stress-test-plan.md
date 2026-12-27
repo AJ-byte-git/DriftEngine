@@ -1075,7 +1075,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
   }' | python3 -m json.tool
 ```
 
-**Expected:** `DLQ`, `terminal_reason` starts with `TYPE_CONFLICT`. The LLM proposes a change, e.g. a shadow column `amount_due_text TEXT`. Validation passes. The proposal is logged in `schema_migration_log` with `status = PENDING_REVIEW` and **not executed**: `invoices` has no new column and no new row. The payload is in `dlq_ingestion_failures` with `failure_reason = TYPE_CONFLICT`.
+**Expected:** `DLQ`, `terminal_reason` starts with `TYPE_CONFLICT`. The LLM proposes a change, e.g. `ALTER TABLE invoices ALTER COLUMN amount_due TYPE TEXT`. Validation passes. The proposal is logged in `schema_migration_log` with `status = PENDING_REVIEW` and **not executed**: `invoices` has no new column and no new row. The payload is in `dlq_ingestion_failures` with `failure_reason = TYPE_CONFLICT`.
 
 ---
 
@@ -1712,6 +1712,6 @@ None — stress test execution only.
 ### Next Task
 Awaiting developer instruction.
 Suggested: restore STALE_COLUMN_THRESHOLD to 100 in .env,
-approve or reject the PENDING_REVIEW proposals in schema_migration_log (approving does not run them),
+reject the PENDING_REVIEW proposals in schema_migration_log if unwanted (they cannot be approved yet),
 review semantic graph FK hints for accuracy.
 ```
