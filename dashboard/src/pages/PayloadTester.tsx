@@ -468,7 +468,7 @@ export default function PayloadTester() {
               'cursor-pointer rounded-xl border-2 border-dashed px-6 py-12 text-center transition-colors',
               dragging
                 ? 'border-indigo-500 bg-indigo-950/30'
-                : 'border-gray-700 hover:border-gray-500 bg-gray-900/40',
+                : 'border-gray-700 hover:border-gray-500 bg-[color-mix(in_srgb,var(--c-bg-surface)_40%,transparent)]',
             ].join(' ')}
           >
             <button type="button" className="mx-auto flex flex-col items-center gap-2 text-sm text-gray-400">
@@ -494,8 +494,8 @@ export default function PayloadTester() {
             rows={12}
             spellCheck={false}
             placeholder={`{\n  "table": "your_table_name",\n  "payload": { ... }\n}`}
-            className="w-full rounded-lg bg-gray-900 border border-gray-700 px-4 py-3
-                       font-mono text-sm text-gray-100 placeholder-gray-700
+            className="w-full rounded-lg bg-[var(--c-bg-elevated)] border border-[var(--c-border)] px-4 py-3
+                       font-mono text-sm text-gray-100 placeholder:text-[var(--c-text-secondary)]
                        focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
           />
         )}
