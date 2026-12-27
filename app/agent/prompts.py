@@ -54,8 +54,8 @@ Current table columns: {schema_snapshot}
 Similar past conflict resolutions:
 {rag_examples}
 
-Propose the safest resolution: widen {column_name} to TEXT, or add one shadow column named {column_name}_<suffix>.
-Use exactly one ALTER COLUMN TYPE or ADD COLUMN. Do NOT propose DROP, DELETE, TRUNCATE, or type narrowing.
+Propose a lossless type change of {column_name}: the new type must keep every value the column already holds, exactly, and accept the incoming value. If no other type does both, use TEXT.
+Use exactly one ALTER COLUMN {column_name} TYPE. Do NOT add, drop or rename a column. Do NOT propose DROP, DELETE, TRUNCATE, or type narrowing.
 
 Return ONLY a valid PostgreSQL ALTER TABLE statement.
 No explanation. No markdown. No semicolon at the end.\

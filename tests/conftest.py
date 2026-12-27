@@ -354,7 +354,7 @@ class MockLLM:
             "ALTER TABLE {table} ADD COLUMN {col} JSONB"
         )
         self.conflict_ddl_response: str = (
-            "ALTER TABLE {table} ADD COLUMN {col}_shadow TEXT"
+            "ALTER TABLE {table} ALTER COLUMN {col} TYPE TEXT"
         )
         self.self_heal_response: str = (
             "INSERT INTO {table} ({cols}) VALUES ({placeholders}) RETURNING id"
@@ -403,7 +403,7 @@ def mock_llm():
     async def _conflict_ddl(table_name, item, schema_columns, rag_examples):
         llm.conflict_ddl_calls += 1
         col = item.column_name
-        return f"ALTER TABLE {table_name} ADD COLUMN {col}_shadow TEXT"
+        return f"ALTER TABLE {table_name} ALTER COLUMN {col} TYPE TEXT"
 
     async def _self_heal(table_name, schema_columns, failed_sql,
                          pg_error_message, pg_traceback, rag_examples):

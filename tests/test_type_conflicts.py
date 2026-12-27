@@ -17,6 +17,7 @@ import psycopg
 import pytest
 
 from app.agent import llm_agent
+from app.agent.prompts import PROMPT_TYPE_CONFLICT
 from app.agent.rule_engine import DDLProposal
 from app.cache import get_redis
 from app.execution.ddl_runner import DDLExecutionError, run_ddl
@@ -48,9 +49,9 @@ async def _dlq(table: str) -> list[tuple]:
 
 @pytest.fixture
 def llm(monkeypatch) -> AsyncMock:
-    """Conflict DDL: a shadow column named after the conflicting one."""
+    """Conflict DDL: the conflicting column becomes TEXT."""
     async def propose(table_name, item, schema_columns, rag_examples):
-        return f"ALTER TABLE {table_name} ADD COLUMN {item.column_name}_text TEXT"
+        return f"ALTER TABLE {table_name} ALTER COLUMN {item.column_name} TYPE TEXT"
     mock = AsyncMock(side_effect=propose)
     monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", mock)
     return mock
@@ -69,12 +70,10 @@ ORDERS = {"amount": "numeric(18,4)", "amount_usd": "bigint", "note": "text"}
 
 class TestConflict:
 
-    @pytest.mark.parametrize("change", ["ADD COLUMN amount_text TEXT",
-                                        "ALTER COLUMN amount TYPE TEXT"])
     async def test_the_proposal_waits_and_the_payload_is_dead_lettered(
-        self, orders, client, no_heal, monkeypatch, change,
+        self, orders, client, no_heal, monkeypatch,
     ):
-        ddl = f"ALTER TABLE {orders} {change}"
+        ddl = f"ALTER TABLE {orders} ALTER COLUMN amount TYPE TEXT"
         monkeypatch.setattr(
             ddl_node_mod, "generate_conflict_ddl", AsyncMock(return_value=ddl))
         payload = {"amount": "pending", "note": "x"}
@@ -137,7 +136,7 @@ class TestConflict:
     async def test_a_pending_proposal_counts_for_its_own_column_only(
         self, orders, client, no_heal, llm, first, second,
     ):
-        """amount_usd_text looks like a shadow column of amount too."""
+        """The names overlap: amount and amount_usd are still separate columns."""
         for column in (first, second, first, second):
             await _send(client, orders, {column: "x"})
         assert llm.await_count == 2
@@ -178,11 +177,19 @@ class TestConflict:
         assert llm.await_count == 1
 
 
+def test_the_prompt_asks_only_for_a_type_change():
+    prompt = PROMPT_TYPE_CONFLICT
+    assert "ALTER COLUMN {column_name} TYPE" in prompt
+    assert "shadow" not in prompt.lower() and "ADD COLUMN" not in prompt
+
+
 class TestUnchangedPaths:
 
     @pytest.mark.parametrize("ddl,stage", [
         ("DROP TABLE {t}", "ALLOWLIST"), ("not sql", "SYNTAX"),
-        ("ALTER TABLE {t} ADD COLUMN amount_usd TEXT", "SCHEMA_DIFF")])
+        ("ALTER TABLE {t} ADD COLUMN amount_text TEXT", "ALLOWLIST"),
+        ("ALTER TABLE {t} ADD COLUMN amount TEXT", "ALLOWLIST"),
+        ("ALTER TABLE {t} ALTER COLUMN amount TYPE bigint", "SCHEMA_DIFF")])
     async def test_a_refused_proposal_is_not_recorded(
         self, orders, client, no_heal, monkeypatch, ddl, stage,
     ):
@@ -220,7 +227,7 @@ async def test_the_payload_is_kept_if_the_proposal_cannot_be_recorded(
 
 async def test_run_ddl_refuses_a_proposal_that_needs_a_review(orders):
     proposal = DDLProposal(
-        ddl_statement=f"ALTER TABLE {orders} ADD COLUMN amount_text TEXT",
+        ddl_statement=f"ALTER TABLE {orders} ALTER COLUMN amount TYPE TEXT",
         drift_type_label="LLM_GENERATED", llm_generated=True, requires_human_review=True,
         column_name="amount", target_table=orders)
     async with await psycopg.AsyncConnection.connect(_PLAIN_DSN) as conn:

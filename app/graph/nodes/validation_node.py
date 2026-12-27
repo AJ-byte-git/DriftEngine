@@ -74,7 +74,7 @@ async def validation_node(state: GraphState) -> GraphState:
             else:
                 result = check_ddl_target(
                     sql, target_table, proposal.column_name,
-                    allow_shadow=proposal.requires_human_review,
+                    type_change_only=proposal.requires_human_review,
                 )
             if not result.passed:
                 logger.info(

@@ -218,7 +218,7 @@ async def _sc_pending_allowlist(table, monkeypatch):
 async def _sc_type_conflict(table, monkeypatch):
     await _make_conflict_table(table)
     monkeypatch.setattr(llm_agent, "_call_groq", AsyncMock(
-        return_value=f"```sql\nALTER TABLE {table} ADD COLUMN amount_shadow TEXT\n```"))
+        return_value=f"```sql\nALTER TABLE {table} ALTER COLUMN amount TYPE TEXT\n```"))
     return await supervisor.compiled.ainvoke(_state(table, {"amount": SECRET}))
 
 

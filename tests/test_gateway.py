@@ -713,13 +713,15 @@ class TestDDLDedupInGraph:
             f"ingested_at TIMESTAMPTZ DEFAULT now(), amount BIGINT)"
         )
         groq = AsyncMock(
-            return_value=f"```sql\nALTER TABLE {table} ADD COLUMN amount_shadow TEXT\n```"
+            return_value=f"```sql\nALTER TABLE {table} ALTER COLUMN amount TYPE TEXT\n```"
         )
         monkeypatch.setattr(llm_agent, "_call_groq", groq)
         first = await _run_graph(table, {"amount": "not-a-number"})
         # The proposal is recorded as PENDING_REVIEW and not run.
         assert first["terminal_status"] == "DLQ"
-        assert not await _has_column(table, "amount_shadow")
+        assert await _fetch(
+            "SELECT data_type FROM information_schema.columns "
+            "WHERE table_name=%s AND column_name='amount'", (table,)) == [("bigint",)]
         assert groq.await_count == 1
         assert await _ddl_keys() == []              # review proposals are not cached
         # The repeat is stopped by the pending proposal, not by a cached one.
