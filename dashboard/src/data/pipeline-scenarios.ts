@@ -189,7 +189,7 @@ export const TYPE_CONFLICT_STEPS: ScenarioStep[] = [
     'ddl',
     ['ddl'],
     ['ddl__validation'],
-    'TYPE_CONFLICT never uses the DDL dedup cache. No shadow column for amount yet. LLM path (Groq, then Gemini). Example proposal: ALTER TABLE target ADD COLUMN amount TEXT. llm_generated: true, requires_human_review: true.',
+    'TYPE_CONFLICT never uses the DDL dedup cache. LLM path (Groq, then Gemini). Example proposal: ALTER TABLE target ADD COLUMN amount TEXT. llm_generated: true, requires_human_review: true.',
   ),
   step(
     'validation',

@@ -102,9 +102,10 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
   ddl: {
     summary: 'Proposes DDL for each drifting column',
     responsibility:
-      'Uses fixed rules for new scalar columns and type widening, and an LLM (Groq, then Gemini) for nested values and type conflicts. If no LLM is available, or a shadow column already exists, the payload goes to the dead-letter queue.',
+      'Uses fixed rules for new scalar columns and type widening, and an LLM (Groq, then Gemini) for nested values and type conflicts. If no LLM is available, the payload goes to the dead-letter queue.',
     files: ['app/graph/nodes/ddl_node.py'],
     status: 'built',
+    note: 'A type conflict is never executed: its proposal is recorded for review and the payload goes to the dead-letter queue. While a proposal for the column is waiting, no new one is generated.',
   },
   validation: {
     summary: 'Syntax, allowlist and schema-diff gate',
@@ -112,6 +113,7 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
       'Checks every proposal for valid syntax, an allowed statement type and a safe schema change. The first failure sets PENDING_REVIEW and skips execution.',
     files: ['app/graph/nodes/validation_node.py'],
     status: 'built',
+    note: 'A type conflict is never executed: a proposal that passes is recorded for review and the payload goes to the dead-letter queue. One that fails ends the job as PENDING_REVIEW.',
   },
   execution: {
     summary: 'Applies the DDL and inserts the row',
@@ -154,7 +156,7 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
     summary: 'Job streams, rate limits, keys, circuit state, schema cache',
     responsibility:
       'Holds the job streams and job progress, rate-limit counters, idempotency keys, circuit-breaker state and the schema cache. It is deliberately kept off the critical write path.',
-    files: ['app/cache/__init__.py'],
+    files: ['app/cache/__init__.py', 'app/cache/schema_cache.py'],
     status: 'built',
   },
   otel: {
