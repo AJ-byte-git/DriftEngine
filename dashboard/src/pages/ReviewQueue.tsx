@@ -9,7 +9,7 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import toast from 'react-hot-toast'
-import { reviewApi } from '../api/client'
+import { apiErrorMessage, conflictDetail, reviewApi } from '../api/client'
 import CopyButton from '../components/CopyButton'
 import ReviewModal, { type ReviewAction } from '../components/ReviewModal'
 import { Skeleton } from '../components/Skeleton'
@@ -166,14 +166,24 @@ export default function ReviewQueue() {
         await reviewApi.resolveDLQ(modal.id, { reviewer_name: reviewerName })
         toast.success(`DLQ #${modal.id} resolved by ${reviewerName}`)
       }
-      await queryClient.invalidateQueries({ queryKey: ['review-pending'] })
-      await queryClient.invalidateQueries({ queryKey: ['stats'] })
+      await refreshQueue()
       setModal(null)
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'Action failed')
+      const refusal = conflictDetail(err)
+      toast.error(refusal ?? apiErrorMessage(err))
+      // A refusal means the list is out of date, and retrying would be refused again.
+      if (refusal !== null) {
+        await refreshQueue()
+        setModal(null)
+      }
     } finally {
       setSubmitting(false)
     }
+  }
+
+  async function refreshQueue() {
+    await queryClient.invalidateQueries({ queryKey: ['review-pending'] })
+    await queryClient.invalidateQueries({ queryKey: ['stats'] })
   }
 
   return (
@@ -341,6 +351,9 @@ interface MigrationCardProps {
 }
 
 function MigrationCard({ migration: m, onApprove, onReject }: MigrationCardProps) {
+  const approvable = m.approvable !== false
+  const reasonId = `approve-blocked-${m.id}`
+
   return (
     <li className="rounded-[10px] bg-[var(--c-bg-surface)] border border-amber-900/40 overflow-hidden">
       {/* Top bar */}
@@ -392,9 +405,12 @@ function MigrationCard({ migration: m, onApprove, onReject }: MigrationCardProps
         <div className="flex gap-2">
           <button
             onClick={onApprove}
+            disabled={!approvable}
+            aria-describedby={approvable ? undefined : reasonId}
             className="flex items-center gap-1.5 rounded-lg bg-green-700/30 border border-green-700
                        px-3 py-1.5 text-xs font-medium text-green-300
-                       hover:bg-green-700/50 transition-colors"
+                       enabled:hover:bg-green-700/50 transition-colors
+                       disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <CheckCircle2 size={12} /> Approve
           </button>
@@ -407,6 +423,12 @@ function MigrationCard({ migration: m, onApprove, onReject }: MigrationCardProps
             <XCircle size={12} /> Reject
           </button>
         </div>
+
+        {!approvable && (
+          <p id={reasonId} className="text-xs text-amber-300">
+            Approving is not available yet: this change has not been run.
+          </p>
+        )}
       </div>
     </li>
   )
