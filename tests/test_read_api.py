@@ -56,7 +56,7 @@ async def read_pool(monkeypatch):
 @pytest.fixture
 async def client():
     transport = httpx.ASGITransport(app=main.app, raise_app_exceptions=False)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
         yield c
 
 
@@ -178,13 +178,15 @@ class TestJobList:
             assert job["nodes"] == [] and job["attempt"] is None and job["current_node"] is None
             assert job["max_attempts"] == settings.job_max_attempts
         done = body["jobs"][-1]
-        assert done["status"] == "SUCCESS" and done["result"] == {"status": "ok"}
+        assert done["status"] == "SUCCESS" and done["result"] is None      # left out
         assert done["enqueued_at"] == "2026-01-01T00:00:00+00:00"
 
     async def test_item_is_what_get_job_returns_from_the_table(self, seeded, client):
         job_id = seeded["job_ids"][0]
         listed = (await _get(client, "/jobs", target_table=seeded["table"]))["jobs"][-1]
-        assert listed == await get_job(job_id)          # not in Redis: the table answers
+        job = await get_job(job_id)                      # not in Redis: the table answers
+        assert job["result"] == {"status": "ok"}
+        assert listed == {**job, "result": None}
 
     async def test_pages(self, seeded, client):
         seen = []

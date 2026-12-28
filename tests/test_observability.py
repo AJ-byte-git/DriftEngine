@@ -92,7 +92,7 @@ def _listening_socket():
 
 
 def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost")
 
 
 async def _ingest(client, table_name: str, payload: dict, source: str = "obs") -> str:

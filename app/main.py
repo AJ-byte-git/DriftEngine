@@ -29,6 +29,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -135,6 +136,10 @@ app.add_middleware(
     ],
 )
 
+# A web page can point its own host name at 127.0.0.1 (DNS rebinding) and then read this API
+# as its own origin.  The Host header still carries that name.
+app.add_middleware(
+    TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts, www_redirect=False)
 # Added last, so it is outermost and sees every response of the ingest routes.
 app.add_middleware(IngestMiddleware)
 

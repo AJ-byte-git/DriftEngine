@@ -188,7 +188,10 @@ export default function JobDetailDrawer({
               </pre>
             </details>
           ) : (
-            <p className="text-[var(--c-text-secondary)]">No result yet.</p>
+            // The list row has no result, whatever the job's status.
+            <p className="text-[var(--c-text-secondary)]">
+              {shown.live || shown.error ? 'No result yet.' : 'Loading the result…'}
+            </p>
           )}
         </div>
       ) : null}

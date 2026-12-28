@@ -216,12 +216,12 @@ export interface JobRecord {
   max_attempts: number // CRASHED once this many attempts failed
   current_node: string | null // only while RUNNING
   nodes: JobNode[] // in execution order; empty once Redis forgot the job
-  result: IngestResponse | null
+  result: IngestResponse | null // null in a list, and until the job is finished
 }
 
 /**
  * GET /jobs (app/routers/read_api.py). Its items come from the database, so their
- * `attempt` and `current_node` are null and `nodes` is empty.
+ * `attempt`, `current_node` and `result` are null and `nodes` is empty.
  */
 export interface JobList {
   jobs: JobRecord[] // newest first

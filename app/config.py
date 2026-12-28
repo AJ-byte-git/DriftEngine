@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     # redis://redis:6379/0.
     redis_url: str = "redis://localhost:6380/0"
 
+    # ── API ───────────────────────────────────────────────────────────────────
+    # Host names the API answers to (the Host header, without the port); any other gets
+    # 400.  "app" is its name inside compose, where Prometheus scrapes it.  "*" allows all.
+    allowed_hosts: list[str] = ["localhost", "127.0.0.1", "app"]
+
     # ── LLM API Keys ─────────────────────────────────────────────────────────
     groq_api_key: str
     gemini_api_key: str

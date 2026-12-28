@@ -34,7 +34,7 @@ from typing import Any
 import psycopg
 import psycopg_pool
 from psycopg import sql
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -455,7 +455,22 @@ async def table_history(db: str, table: str) -> JSONResponse:
 # POST /dashboard/analysis
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@router.post("/analysis", summary="Run Gemini analysis")
+def _json_only(request: Request) -> None:
+    """415 unless the body is declared as JSON.
+
+    FastAPI also reads a body without a Content-Type as JSON.  A web page on any origin can
+    send that without a CORS preflight, and each call costs Gemini quota.
+    """
+    declared = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if declared != "application/json":
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Content-Type must be application/json.",
+        )
+
+
+@router.post(
+    "/analysis", summary="Run Gemini analysis", dependencies=[Depends(_json_only)])
 async def run_analysis(request: AnalysisRequest) -> JSONResponse:
     """
     Gather system context from etl_db, call Gemini for analysis,
