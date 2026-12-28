@@ -1,5 +1,4 @@
-"""app/cli/commands/jobs.py — `jobs list | inspect | track` (list/inspect read-only)."""
-import asyncio
+"""app/cli/commands/jobs.py — `jobs list | inspect | track` (all read-only)."""
 import json
 
 import typer
@@ -10,6 +9,7 @@ from rich.text import Text
 from app.cli.output import cprint
 from app.cli.util import (
     CliError,
+    Submission,
     emit,
     fetch_all,
     fmt_age,
@@ -198,12 +198,24 @@ async def _inspect_impl(job_id: str, json_out: bool) -> None:
     emit(json_out, {**job, "duration_s": _duration_s(job)}, render)
 
 
-# ── jobs track (Phase 4) ─────────────────────────────────────────────────────
+# ── jobs track ───────────────────────────────────────────────────────────────
 
 
 @app.command("track")
-def track(job_id: str = typer.Argument(..., help="Job id")):
-    """Live pipeline panel for a job (Phase 4)."""
+def track(
+    job_id: str = typer.Argument(..., help="Full job id"),
+    json_out: bool = typer.Option(False, "--json", help="Output only the final result, as JSON"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
+):
+    """Follow a job's pipeline until it finishes; exit 0 only for SUCCESS."""
     from app.cli.tui.watch import watch_panel
 
-    asyncio.run(watch_panel(job_id, ""))
+    async def follow() -> str:
+        return await watch_panel(job_id, json_out=json_out)
+
+    submission = Submission(job_id=job_id, sent=True)
+    terminal = run_command(
+        follow, json_out=json_out, quiet=quiet, interrupted=submission.interrupted_message
+    )
+    if terminal != "SUCCESS":
+        raise typer.Exit(1)

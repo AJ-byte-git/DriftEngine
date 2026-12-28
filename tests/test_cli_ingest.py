@@ -278,16 +278,6 @@ class TestResult:
         result = send(str(FIXTURE), "--quiet")
         assert (result.exit_code, result.output) == (code, "")
 
-    def test_watch_is_accepted_and_still_sends(self, api):
-        result = send(str(FIXTURE), "--watch")
-        assert result.exit_code == 0
-        assert "--watch is not available yet" in result.stderr
-        assert "SUCCESS" in result.stdout and len(api.requests) == 1
-
-    def test_watch_keeps_json_stdout_clean(self, api):
-        result = send(str(FIXTURE), "-w", "--json")
-        assert json.loads(result.stdout)["terminal_status"] == "SUCCESS"
-
     def test_yes_and_the_alias(self, api):
         assert send(str(FIXTURE), "--yes").exit_code == 0
         assert runner.invoke(app, ["i", "send", str(FIXTURE)]).exit_code == 0

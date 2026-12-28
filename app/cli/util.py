@@ -6,7 +6,9 @@ Helpers shared by the read-only commands (cli-agent.md §4–§5, cli-spec.md §
   • validate_table_name — the one identifier check, used by every command
   • fmt_age / fmt_duration — "2m ago", "5.1s"
   • status_text — status colouring (cli-spec.md §6 colour table)
-  • run_command — the async pattern: asyncio.run + pool cleanup + error mapping
+  • command_errors / run_command — the error policy, and the async pattern around it
+  • Submission — what Ctrl+C says about a job that was, or may have been, sent
+  • print_result / http_error / plain — shared by `ingest send` and the watch panel
   • fetch_all / fetch_one — read helpers returning dict rows
   • truncate_lines — "first N lines, then (M more lines)"
 
@@ -16,10 +18,14 @@ without a .env (config errors surface inside commands, without a traceback).
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
+import unicodedata
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterator
 
 import typer
 from rich.text import Text
@@ -36,11 +42,18 @@ from app.cli.output import (
 
 __all__ = [
     "CliError",
+    "Submission",
+    "check_hint",
+    "command_errors",
     "emit",
     "fetch_all",
     "fetch_one",
     "fmt_age",
     "fmt_duration",
+    "http_error",
+    "json_object",
+    "plain",
+    "print_result",
     "run_command",
     "status_text",
     "truncate_lines",
@@ -130,6 +143,99 @@ def status_text(value: str | None) -> Text:
     return Text(value, style=_STATUS_STYLES.get(value.upper(), "muted"))
 
 
+def plain(value: Any) -> str:
+    """*value* on one line with control characters removed.
+
+    For text from the API or the user: a newline or a terminal escape in it must
+    not move the cursor or restyle the output.
+    """
+    text = " ".join(str(value).split())
+    return "".join("?" if unicodedata.category(c) == "Cc" else c for c in text)
+
+
+# ── API responses ────────────────────────────────────────────────────────────
+
+
+def check_hint(job_id: str) -> str:
+    """The two lines every message about a job ends with."""
+    return f"Job id: {job_id}\n  Check it with: driftengine jobs inspect {job_id}"
+
+
+def json_object(resp) -> dict:
+    """The body of an httpx response if it is a JSON object, else {}."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def http_error(resp, job_id: str | None = None) -> str:
+    """The API's own ``detail``, plus Retry-After and the job id when known."""
+    body = json_object(resp)
+    detail = body.get("detail")
+    if detail is None:
+        detail = (resp.text.strip().splitlines() or [resp.reason_phrase])[0][:200]
+    elif not isinstance(detail, str):
+        detail = json.dumps(detail)
+    lines = [f"HTTP {resp.status_code}: {detail}"]
+    retry_after = resp.headers.get("Retry-After")
+    if retry_after:
+        lines.append(f"Retry-After: {retry_after} seconds")
+    job_id = job_id or body.get("job_id") or resp.headers.get("X-Job-ID")
+    if job_id:
+        lines.append(check_hint(job_id))
+    return "\n  ".join(lines)
+
+
+# ── Ingest result ────────────────────────────────────────────────────────────
+
+_RESULT_ICONS = {
+    "SUCCESS": ("✓", "success"),
+    "DLQ": ("✗", "error"),
+    "PENDING_REVIEW": ("⚠", "warning"),
+    "DB_UNAVAILABLE": ("✗", "error"),
+}
+
+
+def print_result(
+    json_out: bool,
+    *,
+    job_id: str | None,
+    table: str,
+    terminal: str,
+    reason: str | None,
+    duration_s: float | None,
+) -> None:
+    """The result of one job: a single line, or the object of cli-spec.md §4.1."""
+
+    def render() -> None:
+        icon, style = _RESULT_ICONS.get(terminal, ("?", "muted"))
+        duration = "—" if duration_s is None else f"{duration_s:.1f}s"
+        line = Text.assemble(
+            "  ", (icon, style), "  ", status_text(plain(terminal)), "  ",
+            (plain(table), "cyan"), "  ", (duration, "muted"), "  ",
+            (f"(job: {plain(job_id or '—')})", "muted"),
+        )
+        if reason:
+            line.append("  " + plain(reason))
+        cprint()
+        cprint(line, soft_wrap=True)
+        cprint()
+
+    emit(
+        json_out,
+        {
+            "job_id": job_id,
+            "table": table,
+            "terminal_status": terminal,
+            "terminal_reason": reason,
+            "duration_s": None if duration_s is None else round(duration_s, 1),
+        },
+        render,
+    )
+
+
 # ── Reading ──────────────────────────────────────────────────────────────────
 
 
@@ -178,26 +284,63 @@ async def _run_and_close(coro: Awaitable[Any]) -> Any:
                 pass
 
 
+@dataclass
+class Submission:
+    """How far a command got, so that Ctrl+C can say what became of the job."""
+
+    job_id: str | None = None
+    sent: bool = False
+
+    def interrupted_message(self) -> str:
+        if self.job_id:
+            return f"Interrupted. The job is not affected.\n  {check_hint(self.job_id)}"
+        if self.sent:
+            return (
+                "Interrupted before the API answered, so the job id is unknown.\n"
+                "  The job may have been enqueued: check `driftengine jobs list`."
+            )
+        return "Interrupted; nothing was sent."
+
+
+@contextmanager
+def command_errors(
+    *,
+    json_out: bool = False,
+    quiet: bool = False,
+    interrupted: Callable[[], str] | None = None,
+) -> Iterator[None]:
+    """The standard CLI error policy (cli-agent.md §4) around a block.
+
+    CliError / any other exception → one-line error on stderr (``{"error": …}``
+    with --json), exit 1.  No traceback ever reaches the user.
+
+    Ctrl+C → exit 0, or, when *interrupted* is given (the outcome of the command
+    is then unknown, so it must not look like success), its message and exit 130.
+    """
+    set_quiet(quiet)
+    set_json_errors(json_out)
+    try:
+        yield
+    except KeyboardInterrupt:
+        if interrupted is not None:
+            print_error(interrupted(), exit_code=130)
+        cprint("\n[muted]Interrupted.[/muted]")
+        raise typer.Exit(0)
+    except typer.Exit:  # a RuntimeError, so it must be let through before Exception
+        raise
+    except CliError as exc:
+        print_error(str(exc))
+    except Exception as exc:  # noqa: BLE001 — the CLI never shows a traceback
+        print_error(friendly_error(exc))
+
+
 def run_command(
     impl: Callable[..., Awaitable[Any]],
     *args: Any,
     json_out: bool = False,
     quiet: bool = False,
+    interrupted: Callable[[], str] | None = None,
 ) -> Any:
-    """Run ``impl(*args)`` under the standard CLI error policy (cli-agent.md §4).
-
-    Returns what *impl* returned.
-    Ctrl+C → exit 0.  CliError / any other exception → one-line error on stderr
-    (``{"error": …}`` with --json), exit 1.  No traceback ever reaches the user.
-    """
-    set_quiet(quiet)
-    set_json_errors(json_out)
-    try:
+    """Run ``impl(*args)`` under :func:`command_errors`; returns what *impl* returned."""
+    with command_errors(json_out=json_out, quiet=quiet, interrupted=interrupted):
         return asyncio.run(_run_and_close(impl(*args)))
-    except KeyboardInterrupt:
-        cprint("\n[muted]Interrupted.[/muted]")
-        raise typer.Exit(0)
-    except CliError as exc:
-        print_error(str(exc))
-    except Exception as exc:  # noqa: BLE001 — the CLI never shows a traceback
-        print_error(friendly_error(exc))

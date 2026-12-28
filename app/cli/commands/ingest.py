@@ -1,4 +1,7 @@
-"""app/cli/commands/ingest.py — `ingest send`: one payload through POST /ingest/sync.
+"""app/cli/commands/ingest.py — `ingest send`: one payload through the pipeline.
+
+Without --watch: POST /ingest/sync, which answers with the result.  With --watch:
+POST /ingest, then the job is followed by app.cli.tui.watch.
 
 The body on the wire is the user's own text: either the file as read, or (bare
 object + --table) that text wrapped in ``{"table": ..., "payload": ...}``.  It is
@@ -14,27 +17,31 @@ from typing import Optional
 
 import httpx
 import typer
-from rich.text import Text
 
 from app.cli.commands import system
-from app.cli.output import cprint, err_console, is_quiet, is_tty
-from app.cli.util import CliError, emit, run_command, status_text, validate_table_name
+from app.cli.output import is_tty
+from app.cli.tui.watch import watch_panel
+from app.cli.util import (
+    CliError,
+    Submission,
+    command_errors,
+    http_error,
+    json_object,
+    print_result,
+    run_command,
+    validate_table_name,
+)
 
 app = typer.Typer(no_args_is_help=True)
 
 # Longer than the API's own wait (INGEST_SYNC_TIMEOUT_S, 110 s), so its 504 arrives first.
 RESPONSE_TIMEOUT_S = 120.0
+# POST /ingest answers as soon as the job is queued.
+ENQUEUE_TIMEOUT_S = 30.0
 CONNECT_TIMEOUT_S = 5.0
 
 # What the API reads from a body; any other top-level key would be ignored by it.
 _ENVELOPE_KEYS = {"table", "payload", "source_id"}
-
-_ICONS = {
-    "SUCCESS": ("✓", "success"),
-    "DLQ": ("✗", "error"),
-    "PENDING_REVIEW": ("⚠", "warning"),
-    "DB_UNAVAILABLE": ("✗", "error"),
-}
 
 
 # ── Request body ─────────────────────────────────────────────────────────────
@@ -102,14 +109,14 @@ def build_body(raw: bytes, table: Optional[str]) -> bytes:
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 
 
-async def _post(body: bytes) -> httpx.Response:
+async def _post(body: bytes, path: str, timeout_s: float) -> httpx.Response:
     base = system.API_BASE_URL
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(RESPONSE_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
+            timeout=httpx.Timeout(timeout_s, connect=CONNECT_TIMEOUT_S)
         ) as client:
             return await client.post(
-                f"{base}/ingest/sync",
+                f"{base}{path}",
                 content=body,
                 headers={"Content-Type": "application/json"},
             )
@@ -121,7 +128,7 @@ async def _post(body: bytes) -> httpx.Response:
         ) from None
     except httpx.TimeoutException:
         raise CliError(
-            f"No answer from the API within {RESPONSE_TIMEOUT_S:g}s.\n"
+            f"No answer from the API within {timeout_s:g}s.\n"
             "  The job may still be queued or running: check `driftengine jobs list`."
         ) from None
     except httpx.HTTPError as exc:
@@ -129,33 +136,6 @@ async def _post(body: bytes) -> httpx.Response:
             f"The request to the API failed: {str(exc) or exc.__class__.__name__}\n"
             "  The job may have been enqueued: check `driftengine jobs list`."
         ) from None
-
-
-def _json_object(resp: httpx.Response) -> dict:
-    try:
-        body = resp.json()
-    except ValueError:
-        return {}
-    return body if isinstance(body, dict) else {}
-
-
-def _http_error(resp: httpx.Response) -> str:
-    """The API's own ``detail``, plus Retry-After and the job id when it sent them."""
-    body = _json_object(resp)
-    detail = body.get("detail")
-    if detail is None:
-        detail = (resp.text.strip().splitlines() or [resp.reason_phrase])[0][:200]
-    elif not isinstance(detail, str):
-        detail = json.dumps(detail)
-    lines = [f"HTTP {resp.status_code}: {detail}"]
-    retry_after = resp.headers.get("Retry-After")
-    if retry_after:
-        lines.append(f"Retry-After: {retry_after} seconds")
-    job_id = body.get("job_id") or resp.headers.get("X-Job-ID")
-    if job_id:
-        lines.append(f"Job id: {job_id}")
-        lines.append(f"Check it with: driftengine jobs inspect {job_id}")
-    return "\n  ".join(lines)
 
 
 # ── ingest send ──────────────────────────────────────────────────────────────
@@ -167,63 +147,60 @@ def send(
     table: Optional[str] = typer.Option(
         None, "--table", "-t", help='Target table (when the JSON has no "table" key)'
     ),
-    watch: bool = typer.Option(False, "--watch", "-w", help="Live pipeline panel (not available yet)"),
+    watch: bool = typer.Option(False, "--watch", "-w", help="Show the pipeline live while it runs"),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation (nothing asks yet)"),
 ):
     """Send a JSON payload through the pipeline and wait for the result."""
-    terminal = run_command(
-        _send_impl, file, table, watch, json_out, json_out=json_out, quiet=quiet
-    )
+    submission = Submission()
+    flags = {"json_out": json_out, "quiet": quiet, "interrupted": submission.interrupted_message}
+    # Read before the event loop starts: inside it, Ctrl+C cannot break a blocking read.
+    with command_errors(**flags):
+        body = build_body(_read_input(file), table)
+    impl = _send_and_watch if watch else _send_and_wait
+    terminal = run_command(impl, body, table, json_out, submission, **flags)
     if terminal != "SUCCESS":
         raise typer.Exit(1)
 
 
-async def _send_impl(
-    file: Optional[Path], table: Optional[str], watch: bool, json_out: bool
+async def _send_and_wait(
+    body: bytes, table: Optional[str], json_out: bool, submission: Submission
 ) -> str:
-    """Send, print the result, and return the terminal status."""
-    body = build_body(_read_input(file), table)
-    if watch and not is_quiet():
-        # stderr: with --json, stdout holds only the result.
-        err_console.print("--watch is not available yet; showing the result only.", style="yellow")
-
+    """POST /ingest/sync, print the result, and return the terminal status."""
     started = time.monotonic()
-    resp = await _post(body)
+    submission.sent = True
+    resp = await _post(body, "/ingest/sync", RESPONSE_TIMEOUT_S)
     duration = time.monotonic() - started
     if resp.status_code != 200:
-        raise CliError(_http_error(resp))
-    result = _json_object(resp)
+        raise CliError(http_error(resp))
+    result = json_object(resp)
     if "terminal_status" not in result:
         raise CliError("Unexpected response from the API: not an ingest result.")
 
-    job_id = resp.headers.get("X-Job-ID")
+    submission.job_id = resp.headers.get("X-Job-ID")
     terminal = result["terminal_status"] or "UNKNOWN"
-    reason = result.get("terminal_reason")
-    target = result.get("table") or table or "—"
-
-    def render() -> None:
-        icon, style = _ICONS.get(terminal, ("?", "muted"))
-        line = Text.assemble(
-            "  ", (icon, style), "  ", status_text(terminal), "  ", (target, "cyan"),
-            "  ", (f"{duration:.1f}s", "muted"), "  ", (f"(job: {job_id or '—'})", "muted"),
-        )
-        if reason:
-            line.append("  " + " ".join(reason.splitlines()))
-        cprint()
-        cprint(line, soft_wrap=True)
-        cprint()
-
-    emit(
+    print_result(
         json_out,
-        {
-            "job_id": job_id,
-            "table": target,
-            "terminal_status": terminal,
-            "terminal_reason": reason,
-            "duration_s": round(duration, 1),
-        },
-        render,
+        job_id=submission.job_id,
+        table=result.get("table") or table or "—",
+        terminal=terminal,
+        reason=result.get("terminal_reason"),
+        duration_s=duration,
     )
     return terminal
+
+
+async def _send_and_watch(
+    body: bytes, table: Optional[str], json_out: bool, submission: Submission
+) -> str:
+    """POST /ingest, follow the job, and return the terminal status."""
+    submission.sent = True
+    resp = await _post(body, "/ingest", ENQUEUE_TIMEOUT_S)
+    if resp.status_code != 202:
+        raise CliError(http_error(resp))
+    job_id = json_object(resp).get("job_id")
+    if not isinstance(job_id, str) or not job_id:
+        raise CliError("Unexpected response from the API: no job_id.")
+    submission.job_id = job_id
+    return await watch_panel(job_id, table=table, json_out=json_out)

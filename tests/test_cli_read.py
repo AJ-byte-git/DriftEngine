@@ -521,10 +521,6 @@ class TestJobsInspect:
         assert "Job not found" in assert_clean_error(invoke("jobs", "inspect", "%%%%%"))
         assert "Job not found" in assert_clean_error(invoke("jobs", "inspect", "clit____"))
 
-    def test_track_stub(self):
-        result = invoke("jobs", "track", "whatever")
-        assert result.exit_code == 0 and "Phase 4" in result.stdout
-
 
 # ── migrations ───────────────────────────────────────────────────────────────
 
