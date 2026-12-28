@@ -129,7 +129,7 @@ export const NESTED_JSON_STEPS: ScenarioStep[] = [
     'Source B ingests payload',
     ['src-b'],
     ['src-b__source-router'],
-    'Source B — nested JSON: a flat {"table", "payload"} body with a nested metadata object, read by the flat_json adapter. The nested_json envelope adapter is a stub: a source configured for it gets HTTP 501.',
+    'Source B — nested JSON: a {"meta": {"table"}, "data"} body whose data has a nested metadata object. The nested_json adapter, chosen for this source in SOURCE_ADAPTERS, unwraps it.',
   ),
   ...GATEWAY,
   ...queueSteps('worker-n', 'Worker N'),

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { lazy } from 'react'
 import type { JSX } from 'react'
-import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
 import { Toaster } from 'react-hot-toast'
 import PageBoundary from './components/PageBoundary'
 import Sidebar from './components/Sidebar'
@@ -25,6 +25,21 @@ const queryClient = new QueryClient({
   },
 })
 
+function NotFound(): JSX.Element {
+  const { pathname } = useLocation()
+  return (
+    <div className="space-y-3 p-8">
+      <h1 className="text-2xl font-bold text-white">Page not found</h1>
+      <p className="break-all text-sm text-[var(--c-text-secondary)]">
+        There is no page at {pathname}.
+      </p>
+      <Link to="/" className="text-sm text-[var(--c-text-primary)] underline">
+        Go to the overview
+      </Link>
+    </div>
+  )
+}
+
 function Pages(): JSX.Element {
   const { pathname } = useLocation()
   return (
@@ -38,6 +53,7 @@ function Pages(): JSX.Element {
         <Route path="/review" element={<ReviewQueue />} />
         <Route path="/pipeline" element={<Pipeline />} />
         <Route path="/jobs" element={<JobQueue />} />
+        <Route path="*" element={<NotFound />} />
       </Routes>
     </PageBoundary>
   )
