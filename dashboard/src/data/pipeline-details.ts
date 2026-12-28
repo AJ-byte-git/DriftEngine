@@ -105,7 +105,7 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
       'Uses fixed rules for new scalar columns and type widening, and an LLM (Groq, then Gemini) for nested values and type conflicts. If no LLM is available, the payload goes to the dead-letter queue.',
     files: ['app/graph/nodes/ddl_node.py'],
     status: 'built',
-    note: 'A type conflict is never executed and its payload goes to the dead-letter queue. A proposal that passes validation is recorded for review; one that fails is not. While one is waiting, or after one was rejected, the column gets no new proposal.',
+    note: 'The pipeline never executes a type conflict, and its payload goes to the dead-letter queue. A proposal that passes validation is recorded for review; one that fails is not. While one is waiting, or after one was rejected, the column gets no new proposal.',
   },
   validation: {
     summary: 'Syntax, allowlist and schema-diff gate',
@@ -113,7 +113,7 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
       'Checks every proposal for valid syntax, an allowed statement type and a safe schema change. The first failure skips execution and, except for a type conflict, ends the run as PENDING_REVIEW.',
     files: ['app/graph/nodes/validation_node.py'],
     status: 'built',
-    note: 'A type conflict is never executed, and its payload goes to the dead-letter queue either way: a proposal that passes is recorded for review, one that fails is not.',
+    note: 'The pipeline never executes a type conflict, and its payload goes to the dead-letter queue either way: a proposal that passes is recorded for review, one that fails is not.',
   },
   execution: {
     summary: 'Applies the DDL and inserts the row',
