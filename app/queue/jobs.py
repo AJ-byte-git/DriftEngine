@@ -14,7 +14,8 @@ Redis keys (TTL ``settings.job_ttl_s``)
     job:{id}:checkpoint   JSON result body saved as soon as the graph has an outcome,
                           before memory_node runs; deleted when the job finishes
 
-Stream entry fields: job_id, source_id, target_table, payload (JSON), attempt, enqueued_at.
+Stream entry fields: job_id, source_id, target_table, payload (JSON), attempt, enqueued_at,
+and traceparent (W3C) when tracing is on, so the worker's spans join the request's trace.
 
 Enqueueing is one Lua script, so the stream entry, the job state and the
 idempotency record exist together or not at all.  Unlike the gateway checks it
@@ -37,6 +38,7 @@ from app.config import settings
 from app.db import ingestion_jobs
 from app.db.ingestion_jobs import TERMINAL_STATUSES
 from app.gateway import REDIS_OP_TIMEOUT_S
+from app.observability import tracing
 from app.queue.streams import CONSUMER_GROUP, assign_worker, worker_stream_name
 
 logger = logging.getLogger(__name__)
@@ -78,8 +80,8 @@ def utcnow() -> datetime:
 
 
 # KEYS: stream, job status, job meta [, idempotency key]
-# ARGV: group, job ttl, job_id, source_id, target_table, payload, enqueued_at
-#       [, token, idempotency record, idempotency ttl]
+# ARGV: group, job ttl, job_id, source_id, target_table, payload, enqueued_at,
+#       traceparent or "" [, token, idempotency record, idempotency ttl]
 # The EXISTS check makes a repeated call for the same job_id a no-op, so the
 # caller can safely retry after a timeout.
 _ENQUEUE_LUA = """
@@ -88,19 +90,24 @@ if KEYS[4] then
   local cur = redis.call('GET', KEYS[4])
   if cur then
     local ok, d = pcall(cjson.decode, cur)
-    if not ok or type(d) ~= 'table' or d['token'] ~= ARGV[8] then return 'LOST' end
+    if not ok or type(d) ~= 'table' or d['token'] ~= ARGV[9] then return 'LOST' end
   end
 end
 if redis.call('EXISTS', KEYS[1]) == 0 then
   redis.call('XGROUP', 'CREATE', KEYS[1], ARGV[1], '0', 'MKSTREAM')
 end
-redis.call('XADD', KEYS[1], '*', 'job_id', ARGV[3], 'source_id', ARGV[4],
-  'target_table', ARGV[5], 'payload', ARGV[6], 'attempt', '1', 'enqueued_at', ARGV[7])
+local entry = {'job_id', ARGV[3], 'source_id', ARGV[4], 'target_table', ARGV[5],
+  'payload', ARGV[6], 'attempt', '1', 'enqueued_at', ARGV[7]}
+if ARGV[8] ~= '' then
+  entry[#entry + 1] = 'traceparent'
+  entry[#entry + 1] = ARGV[8]
+end
+redis.call('XADD', KEYS[1], '*', unpack(entry))
 redis.call('SET', KEYS[2], 'PENDING', 'EX', ARGV[2])
 redis.call('HSET', KEYS[3], 'source_id', ARGV[4], 'target_table', ARGV[5],
   'enqueued_at', ARGV[7], 'attempt', '1')
 redis.call('EXPIRE', KEYS[3], ARGV[2])
-if KEYS[4] then redis.call('SET', KEYS[4], ARGV[9], 'EX', ARGV[10]) end
+if KEYS[4] then redis.call('SET', KEYS[4], ARGV[10], 'EX', ARGV[11]) end
 return 'OK'
 """
 
@@ -126,27 +133,31 @@ async def enqueue_job(
     args: list[Any] = [
         CONSUMER_GROUP, settings.job_ttl_s, job_id, source_id, target_table,
         json.dumps(payload), enqueued_at.isoformat(),
+        "",                              # traceparent, set inside the span below
     ]
     if idempotency is not None:
         keys.append(idempotency.redis_key)
         record = {"state": "enqueued", "req_hash": idempotency.req_hash, "job_id": job_id}
         args += [idempotency.token, json.dumps(record), settings.idempotency_req_ttl_s]
 
-    script = get_redis().register_script(_ENQUEUE_LUA)
-    outcome = None
-    for attempt in (1, 2):
-        try:
-            outcome = await asyncio.wait_for(
-                script(keys=keys, args=args), timeout=REDIS_OP_TIMEOUT_S
-            )
-            break
-        except Exception as exc:  # noqa: BLE001 — any Redis failure means "not confirmed"
-            logger.error(
-                "enqueue_job: Redis failed for job_id=%s (try %d/2): %s: %s",
-                job_id, attempt, type(exc).__name__, exc,
-            )
-            if attempt == 2:
-                raise EnqueueError(str(exc) or type(exc).__name__) from exc
+    attributes = {"job.id": job_id, "job.source_id": source_id, "table.name": target_table}
+    with tracing.span("queue.enqueue", kind=tracing.SpanKind.PRODUCER, attributes=attributes):
+        args[7] = tracing.inject()
+        script = get_redis().register_script(_ENQUEUE_LUA)
+        outcome = None
+        for attempt in (1, 2):
+            try:
+                outcome = await asyncio.wait_for(
+                    script(keys=keys, args=args), timeout=REDIS_OP_TIMEOUT_S
+                )
+                break
+            except Exception as exc:  # noqa: BLE001 — any Redis failure means "not confirmed"
+                logger.error(
+                    "enqueue_job: Redis failed for job_id=%s (try %d/2): %s: %s",
+                    job_id, attempt, type(exc).__name__, exc,
+                )
+                if attempt == 2:
+                    raise EnqueueError(str(exc) or type(exc).__name__) from exc
     if outcome == "LOST":
         raise IdempotencyLostError(job_id)
 

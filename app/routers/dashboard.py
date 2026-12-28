@@ -41,6 +41,7 @@ from pydantic import BaseModel
 from app.config import settings
 from app.db.connection import get_pool
 from app.db.metadata_tables import SYSTEM_TABLES
+from app.observability import metrics
 
 logger = logging.getLogger(__name__)
 
@@ -644,8 +645,9 @@ then the full analysis."""
 
         genai.configure(api_key=settings.gemini_api_key)
         model = genai.GenerativeModel("gemini-3.5-flash")
-        response = model.generate_content(prompt)
-        full_text: str = response.text
+        with metrics.llm_call("gemini_llm", "analysis"):
+            response = model.generate_content(prompt)
+            full_text: str = response.text
     except Exception as exc:
         logger.error("Gemini analysis call failed: %s", exc)
         raise HTTPException(

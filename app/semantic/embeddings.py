@@ -39,6 +39,7 @@ import asyncio
 import logging
 
 from app.config import settings
+from app.observability import metrics
 from app.resilience.api_keys import api_key_missing
 from app.resilience.circuit_breaker import CircuitOpenError, breaker
 from app.resilience.retry import retry
@@ -142,10 +143,13 @@ async def embed(text: str) -> tuple[list[float], str]:
     """
     try:
         async with breaker("gemini_embedding"):
-            vector = await _embed_gemini(text)
+            with metrics.llm_call("gemini_embedding", "embedding",
+                                  missing_key=(EmbeddingMissingKeyError,)):
+                vector = await _embed_gemini(text)
         logger.debug("embed: used Gemini (dim=%d)", len(vector))
         return vector, "gemini"
     except CircuitOpenError as open_err:
+        metrics.record_llm("gemini_embedding", "embedding", "circuit_open")
         logger.warning("embed: gemini_embedding circuit OPEN — embedding skipped")
         raise EmbeddingCircuitOpenError(
             f"Gemini embedding skipped: {open_err}"

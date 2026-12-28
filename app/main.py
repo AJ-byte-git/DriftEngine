@@ -20,6 +20,7 @@ Responsibilities:
   returns its result, or 504 + job_id if that takes too long.
 """
 
+import asyncio
 import dataclasses
 import logging
 from contextlib import asynccontextmanager
@@ -41,6 +42,8 @@ from app.gateway.rate_limiter import check_rate_limit
 from app.graph.trace import IngestResponse
 from app.ingestion import schema_normalizer, source_router
 from app.ingestion.errors import IngestionError, UnsupportedContentTypeError
+from app.observability import tracing
+from app.observability.http import IngestMiddleware, router as metrics_router
 from app.queue.jobs import (
     EnqueueError,
     IdempotencyLostError,
@@ -74,6 +77,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
       1. Close the Redis client.
       2. Drain and close the connection pools.
     """
+    tracing.setup("driftengine-api")
     logger.info("Application startup: initialising connection pool.")
     await init_pool()
 
@@ -95,6 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Application shutdown: closing Redis client and connection pools.")
     await close_redis()
     await close_pool()
+    await asyncio.to_thread(tracing.shutdown)
     logger.info("Shutdown complete.")
 
 
@@ -130,6 +135,10 @@ app.add_middleware(
     ],
 )
 
+# Added last, so it is outermost and sees every response of the ingest routes.
+app.add_middleware(IngestMiddleware)
+
+app.include_router(metrics_router)
 app.include_router(dashboard_router, prefix="/dashboard", tags=["dashboard"])
 app.include_router(jobs_router, tags=["jobs"])
 app.include_router(read_router, tags=["read"])
@@ -334,6 +343,7 @@ async def _gateway_and_enqueue(
         _require_json(request)
         raw_body = await request.body()
         source_id = source_router.resolve_source_id(raw_body, x_source_id)
+        request.state.source_id = source_id          # for IngestMiddleware
         normalized = source_router.select_adapter(source_id).normalize(raw_body)
         normalized = schema_normalizer.validate(
             dataclasses.replace(normalized, source_id=source_id)

@@ -37,6 +37,7 @@ import logging
 from app.cache import get_redis
 from app.config import settings
 from app.gateway import REDIS_OP_TIMEOUT_S, warn_redis_unavailable
+from app.observability import metrics, tracing
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,14 @@ def schema_key(table_name: str) -> str:
 
 
 async def get_schema(table_name: str) -> dict[str, str] | None:
+    """``_lookup``, counted as a cache hit or miss."""
+    columns = await _lookup(table_name)
+    metrics.record_cache("schema", columns is not None)
+    tracing.add_event("schema_cache.lookup", {"cache.hit": columns is not None})
+    return columns
+
+
+async def _lookup(table_name: str) -> dict[str, str] | None:
     """Return the cached ``{column_name: data_type}``, or None on a miss.
 
     None also when Redis is unavailable or the entry is not a non-empty

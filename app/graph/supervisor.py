@@ -41,6 +41,7 @@ from app.graph.nodes.memory_node import memory_node
 from app.graph.nodes.semantic_node import semantic_node
 from app.graph.nodes.validation_node import validation_node
 from app.graph.state import GraphState
+from app.observability.nodes import instrumented
 
 logger = logging.getLogger(__name__)
 
@@ -219,14 +220,18 @@ def build_graph() -> StateGraph:
     graph = StateGraph(GraphState)
 
     # ── Node registration ─────────────────────────────────────────────────────
-    graph.add_node("connectivity_guard", connectivity_guard_node)
-    graph.add_node("inspector", inspector_node)
-    graph.add_node("semantic",  semantic_node)
-    graph.add_node("ddl",       ddl_node)
-    graph.add_node("validation", validation_node)
-    graph.add_node("execution", execution_node)
-    graph.add_node("healing",   healing_node)
-    graph.add_node("memory",    memory_node)
+    # Each node runs inside its span (app/observability/nodes.py).
+    for name, node in (
+        ("connectivity_guard", connectivity_guard_node),
+        ("inspector", inspector_node),
+        ("semantic", semantic_node),
+        ("ddl", ddl_node),
+        ("validation", validation_node),
+        ("execution", execution_node),
+        ("healing", healing_node),
+        ("memory", memory_node),
+    ):
+        graph.add_node(name, instrumented(name, node))
 
     # ── Entry point ───────────────────────────────────────────────────────────
     graph.set_entry_point("connectivity_guard")
