@@ -161,22 +161,26 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
   },
   otel: {
     summary: 'Tracing, one span per graph node',
-    responsibility: 'Will record a span for every graph node.',
-    files: [],
-    status: 'planned',
+    responsibility:
+      'Records one trace per ingest request: the API request, the enqueue, the job in the worker and a span for each graph node. The trace context travels in the stream entry. Spans are printed to stdout as JSON, without payload values.',
+    files: ['app/observability/tracing.py', 'app/observability/nodes.py'],
+    status: 'built',
   },
   prometheus: {
     summary: 'Golden-signal metrics',
-    responsibility: 'Will scrape latency, traffic, error and saturation metrics from the app.',
-    files: ['infra/prometheus/prometheus.yml'],
-    status: 'planned',
-    note: 'The compose service and scrape config exist, but the app has no /metrics endpoint yet.',
+    responsibility:
+      'Scrapes GET /metrics on the API (requests, queue depth, circuit state) and the worker’s own endpoint on port 8001 (latency, drift, dead letters, LLM calls, healing).',
+    files: ['app/observability/metrics.py', 'infra/prometheus/prometheus.yml'],
+    status: 'built',
   },
   grafana: {
     summary: 'Metric dashboards',
-    responsibility: 'Will chart the Prometheus metrics.',
-    files: ['infra/grafana/provisioning/datasources/prometheus.yml'],
-    status: 'planned',
-    note: 'The Prometheus datasource is provisioned, but there are no dashboards yet.',
+    responsibility:
+      'Charts the Prometheus metrics in one dashboard: ingestion health, schema drift and resilience.',
+    files: [
+      'infra/grafana/provisioning/dashboards/json/driftengine.json',
+      'infra/grafana/provisioning/datasources/prometheus.yml',
+    ],
+    status: 'built',
   },
 }
