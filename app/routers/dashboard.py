@@ -38,9 +38,16 @@ from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.cache.schema_cache import invalidate_schema
 from app.config import settings
 from app.db.connection import get_pool
 from app.db.metadata_tables import SYSTEM_TABLES
+from app.execution.ddl_runner import (
+    MigrationNotFoundError,
+    ReviewRefusedError,
+    is_approvable,
+    review_proposal,
+)
 from app.observability import metrics
 
 logger = logging.getLogger(__name__)
@@ -809,8 +816,10 @@ async def get_analysis(analysis_id: int) -> JSONResponse:
 async def review_pending() -> JSONResponse:
     """Return all PENDING_REVIEW migration log entries and unresolved DLQ entries.
 
-    A migration with `approvable: false` is a proposal that has not been executed: it can
-    be rejected but not approved.
+    A migration with a `column_name` is a proposal that has not been executed: approving
+    it runs its DDL.  With `approvable: false` (an `ADD COLUMN` proposed by an older
+    version) it can only be rejected.  Approval of the others can be attempted, and is
+    checked against the live schema then.
     """
     try:
         pool = get_pool()
@@ -860,8 +869,8 @@ async def review_pending() -> JSONResponse:
             "status": r[7],
             "reviewed_by": r[8],
             "rag_context_used": r[9],
-            # column_name is set on proposals that were never executed; see review_migration.
-            "approvable": r[10] is None,
+            "column_name": r[10],
+            "approvable": is_approvable(r[3], r[2], r[10]),
         }
         for r in migration_rows
     ]
@@ -900,22 +909,34 @@ class MigrationReviewRequest(BaseModel):
     reviewer_name: str   # name of the person reviewing
 
 
+# With review_proposal's own limits (20 s) this stays below the CLI's 30 s.
+_REVIEW_POOL_TIMEOUT_S = 5.0
+
+
 @router.patch(
     "/migration/{migration_id}/review",
     summary="Approve or reject a migration",
     responses={
         404: {"description": "No such migration."},
-        409: {"description": "Not waiting for review, or approval of a change that has not run."},
+        409: {"description": "Not waiting for review, or the change must not run."},
+        503: {"description": "A lock or statement timeout, or no database."},
     },
 )
 async def review_migration(migration_id: int, body: MigrationReviewRequest) -> JSONResponse:
-    """Set the row's status (approve → `APPLIED`, reject → `ROLLED_BACK`) and `reviewed_by`.
+    """Approve (→ `APPLIED`) or reject (→ `ROLLED_BACK`) a `PENDING_REVIEW` row.
 
-    **Only the log row changes**: no DDL is run or undone.  Only a `PENDING_REVIEW` row can
-    be reviewed.  A proposal that has not been executed (`approvable: false` in
-    `/review/pending`) cannot be approved yet; it can be rejected, and its column then gets
-    no further proposals.  Rows from older versions, whose DDL had already run, can be
-    approved.  Anything else is refused with 409 and the row is left as it was.
+    **Approving a proposed type change runs it**, in one transaction with the log row, and
+    returns `executed: true`.  It is checked again first: the table and column must still
+    exist, no stored value may be lost, and the new type must hold the value that caused
+    the proposal.  Otherwise the answer is 409 and the row stays pending.  Payloads that
+    were dead-lettered are not replayed.
+
+    In every other case only the log row changes (`executed: false`): a rejection, whose
+    column then gets no further proposals, and a row from an older version, whose DDL had
+    already run.
+
+    503 means that the table was in use for too long, the change took too long, or the
+    database did not answer.
     """
     if body.action not in ("approve", "reject"):
         raise HTTPException(
@@ -928,68 +949,58 @@ async def review_migration(migration_id: int, body: MigrationReviewRequest) -> J
             detail="reviewer_name must not be empty",
         )
 
-    approving = body.action == "approve"
-    new_status = "APPLIED" if approving else "ROLLED_BACK"
-    current = None
-
+    # Driver messages can quote stored values: they are neither returned nor logged.
     try:
-        pool = get_pool()
-        async with pool.connection() as conn:
-            # One statement checks and changes the row, so of two reviews only one wins.
-            # column_name is set on every proposal that was recorded without being
-            # executed; rows whose DDL had already run have none.
-            cur = await conn.execute(
-                """
-                UPDATE schema_migration_log
-                SET status = %s, reviewed_by = %s
-                WHERE id = %s AND status = 'PENDING_REVIEW'
-                  AND (column_name IS NULL OR NOT %s)
-                RETURNING id, status, reviewed_by
-                """,
-                (new_status, body.reviewer_name.strip(), migration_id, approving),
+        async with get_pool().connection(timeout=_REVIEW_POOL_TIMEOUT_S) as conn:
+            review = await review_proposal(
+                migration_id, approve=body.action == "approve",
+                reviewer=body.reviewer_name.strip(), conn=conn,
             )
-            row = await cur.fetchone()
-            if row is None:
-                cur = await conn.execute(
-                    "SELECT status FROM schema_migration_log WHERE id = %s", (migration_id,)
-                )
-                current = await cur.fetchone()
-
+    except MigrationNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Migration {migration_id} not found.",
+        ) from exc
+    except ReviewRefusedError as exc:
+        logger.info("Review of migration %s refused: %s", migration_id, exc)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except psycopg.OperationalError as exc:
+        logger.error("review_migration failed id=%s: %s", migration_id, type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_review_unavailable(exc),
+        ) from exc
     except Exception as exc:
-        logger.error("review_migration failed id=%s: %s", migration_id, exc)
+        logger.error("review_migration failed id=%s: %s", migration_id, type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update migration: {exc}",
+            detail="Failed to review the migration.",
         ) from exc
 
-    if row is None:
-        if current is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Migration {migration_id} not found.",
-            )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "Approving is not available yet: this change has not been run."
-                if current[0] == "PENDING_REVIEW"
-                else f"Migration {migration_id} is not waiting for review "
-                     f"(status {current[0]})."
-            ),
-        )
-
+    if review.executed:                 # committed; never raises for a Redis problem
+        await invalidate_schema(review.table_name)
     logger.info(
-        "Migration %s %s by %s",
-        migration_id, new_status, body.reviewer_name,
+        "Migration %s %s by %s (executed=%s)",
+        migration_id, review.status, review.reviewed_by, review.executed,
     )
-
     return JSONResponse(
         content={
-            "id": row[0],
-            "status": row[1],
-            "reviewed_by": row[2],
+            "id": migration_id,
+            "status": review.status,
+            "reviewed_by": review.reviewed_by,
+            "executed": review.executed,
         }
     )
+
+
+def _review_unavailable(exc: psycopg.OperationalError) -> str:
+    if isinstance(exc, (psycopg.errors.LockNotAvailable, psycopg.errors.DeadlockDetected)):
+        return "The table is in use. Nothing was changed; try again."
+    if isinstance(exc, psycopg.errors.QueryCanceled):
+        return "The change took too long and was stopped. Nothing was changed."
+    # The connection may have been lost during the commit.
+    return ("The database is not available. Check whether the migration is still pending "
+            "before you try again.")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
