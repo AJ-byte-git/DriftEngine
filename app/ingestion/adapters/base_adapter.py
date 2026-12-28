@@ -26,6 +26,5 @@ class SourceAdapter(ABC):
 
         Raises:
             MalformedBodyError:         the body is not valid JSON (HTTP 400).
-            PayloadValidationError:     the body has the wrong overall shape (422).
-            AdapterNotImplementedError: the adapter is an interface stub (501).
+            PayloadValidationError:     the body has the wrong shape (422).
         """

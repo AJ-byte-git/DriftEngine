@@ -7,7 +7,8 @@ schema normalizer.  Pure logic: no Redis, no Postgres.
   - flat_json adapter passthrough
   - source_id precedence (header → body → "default") and validation
   - malformed JSON → 400; missing/invalid table or payload → 422
-  - nested_json / key_value stubs (selected through SOURCE_ADAPTERS) → 501
+  - adapter selection through SOURCE_ADAPTERS (nested_json and key_value themselves:
+    test_source_adapters.py)
 """
 
 from __future__ import annotations
@@ -24,9 +25,7 @@ from app.ingestion.adapters.flat_json_adapter import FlatJsonAdapter
 from app.ingestion.adapters.key_value_adapter import KeyValueAdapter
 from app.ingestion.adapters.nested_json_adapter import NestedJsonAdapter
 from app.ingestion.errors import (
-    AdapterNotImplementedError,
     InvalidSourceIdError,
-    IngestionError,
     MalformedBodyError,
     PayloadValidationError,
 )
@@ -153,20 +152,6 @@ class TestAdapterSelection:
         assert isinstance(source_router.select_adapter("iot"), KeyValueAdapter)
         assert isinstance(source_router.select_adapter("plain"), FlatJsonAdapter)
         assert isinstance(source_router.select_adapter("other"), FlatJsonAdapter)
-
-    @pytest.mark.parametrize("adapter", [NestedJsonAdapter, KeyValueAdapter])
-    def test_stub_adapters_raise_not_implemented(self, adapter):
-        with pytest.raises(AdapterNotImplementedError) as exc:
-            adapter().normalize(_body(table="t", payload={"a": 1}))
-        assert exc.value.status_code == 501
-        assert isinstance(exc.value, IngestionError)
-
-    def test_stub_selected_through_settings_raises(self, monkeypatch):
-        monkeypatch.setattr(settings, "source_adapters", {"stub-src": "nested_json"})
-        raw = _body(table="t", payload={"a": 1})
-        sid = source_router.resolve_source_id(raw, "stub-src")
-        with pytest.raises(AdapterNotImplementedError):
-            source_router.select_adapter(sid).normalize(raw)
 
     def test_source_adapters_setting_parses_json_env(self, monkeypatch):
         monkeypatch.setenv("SOURCE_ADAPTERS", '{"crm": "nested_json"}')

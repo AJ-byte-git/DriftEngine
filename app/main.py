@@ -11,7 +11,7 @@ Responsibilities:
   (docs/extended-features/plan.md, Phases 2 and 3) and only *enqueue*; the graph runs
   in the worker process (app/workers):
     0. Content-Type must be application/json                           415
-    1. source + normalize  (X-Source-ID, adapter, schema normalizer)  400 / 422 / 501
+    1. source + normalize  (X-Source-ID, adapter, schema normalizer)  400 / 422
     2. rate limit per source_id                                        429
     3. request idempotency (only with X-Idempotency-Key)               replay / 409 / 422
     4. backpressure                                                    503
@@ -240,17 +240,15 @@ _GATEWAY_RESPONSES: dict[int | str, dict[str, Any]] = {
             "keys that differ only in case; a key named `id` or "
             "`ingested_at`; a table name or key that is a PostgreSQL reserved word; `table` "
             "is a system table; or the `X-Idempotency-Key` was already used with a different "
-            "request."
+            "request.  For a `nested_json` or `key_value` source also: a body of the wrong "
+            "shape, an unknown key, and a `key_value` field that cannot be converted to its "
+            "`type` exactly."
         ),
     },
     429: {
         "model": ErrorResponse,
         "description": "Rate limit exceeded for this source (100/minute and 20 per 10 s by default).",
         "headers": _RETRY_AFTER_HEADER,
-    },
-    501: {
-        "model": ErrorResponse,
-        "description": "The adapter configured for this source is not implemented.",
     },
     503: {
         "model": ErrorResponse,
@@ -266,6 +264,11 @@ _GATEWAY_RESPONSES: dict[int | str, dict[str, Any]] = {
 _GATEWAY_DESCRIPTION = (
     "**Body** (default `flat_json` shape): `{\"table\": \"orders\", \"payload\": {...}}`, "
     "optionally with `source_id`.  Send it as `Content-Type: application/json`.\n\n"
+    "**Other shapes**, for a source listed in `SOURCE_ADAPTERS`: `nested_json` "
+    "`{\"meta\": {\"table\": \"orders\"}, \"data\": {...}}` (other keys in `meta` are "
+    "ignored); `key_value` `{\"table\": \"orders\", \"fields\": [{\"key\": \"amount\", "
+    "\"value\": \"9.5\", \"type\": \"float\"}]}` (`type` is optional: `string`, `integer`, "
+    "`float`, `boolean`).  Both take `source_id` too and reject any other top-level key.\n\n"
     "**Names:** `table` and the top-level payload keys must match "
     "`[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`).  "
     "PostgreSQL reserved words (`order`, `user`, `left`, ...) are rejected, and so are the "
