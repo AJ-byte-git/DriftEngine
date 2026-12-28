@@ -11,10 +11,16 @@ scrape_configs:
     static_configs:
       - targets: ["localhost:9090"]
 
-  # The FastAPI app. NOTE: the app has no /metrics endpoint yet — it is added in
-  # extended-architecture Phase 7 (session B7). Until then this target is
-  # EXPECTED to show as DOWN in http://localhost:9090/targets. That is not a fault.
+  # The API: requests, queue depth, circuit state, replica lag.
   - job_name: driftengine-app
     metrics_path: /metrics
     static_configs:
       - targets: ["app:8000"]
+
+  # The worker process runs the graph, so it has its own endpoint: latency, drift,
+  # dead letters, LLM calls, healing, cache, workers.  Keep the port equal to
+  # WORKER_METRICS_PORT.
+  - job_name: driftengine-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["worker:8001"]

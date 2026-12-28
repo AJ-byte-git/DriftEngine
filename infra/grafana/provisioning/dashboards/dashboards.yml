@@ -1,0 +1,10 @@
+# Loads the dashboards in ./json at Grafana startup.
+apiVersion: 1
+
+providers:
+  - name: driftengine
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/provisioning/dashboards/json
