@@ -861,3 +861,122 @@ class TestCommandTree:
         assert jsn("s", "show", seed["table"])["row_count"] == 3
         assert "src_a" in {r["source_id"] for r in jsn("j", "list")}
         assert set(jsn("sys", "stats")) == TestSystemStats.KEYS
+
+
+# ── Narrow terminals (under 80 columns) ──────────────────────────────────────
+
+
+def narrow(monkeypatch, *args: str, width: int = 60) -> str:
+    monkeypatch.setenv("COLUMNS", str(width))
+    result = invoke(*args)
+    assert result.exit_code == 0, result.output
+    assert max(len(line) for line in result.stdout.splitlines()) <= width, result.stdout
+    return result.stdout
+
+
+def fields(out: str) -> list[tuple[str, str]]:
+    """(label, value) of every boxed line."""
+    lines = [line[2:-1].rstrip() for line in out.splitlines() if line.startswith("│")]
+    # A wrapped value's continuation lines have no label.
+    return [(line.split("  ")[0], line.split("  ", 1)[-1].strip()) for line in lines]
+
+
+class TestNarrow:
+    def test_schema_show_is_one_field_per_line(self, seed, monkeypatch):
+        got = fields(narrow(monkeypatch, "schema", "show", seed["table"]))
+        assert got[:4] == [("Column", "id"), ("Type", "bigint"), ("Nullable", "NO"),
+                           ("Default", got[3][1])]
+        assert [v for k, v in got if k == "Column"] == ["id", "name", "amount", "shipped_at"]
+
+    def test_jobs_list(self, jobs, monkeypatch):
+        got = fields(narrow(monkeypatch, "jobs", "list"))
+        labels = ["ID", "Source", "Table", "Status", "Duration", "Age"]
+        assert [k for k, _ in got] == labels * 4
+        assert ("Status", "CRASHED") in got
+
+    def test_dlq_list(self, seed, monkeypatch):
+        got = fields(narrow(monkeypatch, "dlq", "list", "--table", seed["table"], "--all"))
+        assert [k for k, _ in got] == ["ID", "Table", "Reason", "Retries", "Age", "Resolved"] * 2
+        assert ("Reason", "TYPE_CONFLICT") in got
+
+    def test_schema_stale(self, seed, monkeypatch):
+        got = fields(narrow(monkeypatch, "schema", "stale", "--table", seed["table"]))
+        assert ("Column", "old_col") in got and ("Absent runs", "120") in got
+
+    def test_migrations_list(self, seed, monkeypatch):
+        out = narrow(monkeypatch, "migrations", "list", "--status", "ALL")
+        assert [k for k, _ in fields(out)][:6] == ["ID", "Table", "Drift type", "Status", "Age", "DDL"]
+
+    def test_system_health(self, monkeypatch):
+        monkeypatch.setattr(settings, "replica_postgres_dsn", CLOSED_PORT_DSN)
+        monkeypatch.setattr(cli_db_module, "_ACQUIRE_TIMEOUT_S", 1.0)
+        monkeypatch.setenv("COLUMNS", "60")
+        result = invoke("system", "health")
+        assert result.exit_code == 1
+        assert [k for k, _ in fields(result.stdout) if k] == ["API", "Database", "Redis"]
+
+    def test_system_stats_and_breakers(self, monkeypatch):
+        assert ("DLQ records" in dict(fields(narrow(monkeypatch, "system", "stats"))))
+        got = fields(narrow(monkeypatch, "system", "circuit-breakers"))
+        assert [k for k, _ in got][:4] == ["Provider", "State", "Failures", "Window"]
+
+    def test_80_columns_is_still_a_table(self, seed, monkeypatch):
+        out = narrow(monkeypatch, "schema", "show", seed["table"], width=80)
+        header = next(line for line in out.splitlines() if "Column" in line)
+        assert "Type" in header and "Nullable" in header
+
+    def test_inspect_keeps_long_words_whole(self, seed, monkeypatch):
+        long_name = "c" * 90
+        with psycopg.connect(TEST_DSN, autocommit=True) as conn:
+            row_id = conn.execute(
+                "INSERT INTO dlq_ingestion_failures "
+                "(target_table, raw_payload, failure_reason, pg_error_message) "
+                "VALUES (%s, '{}', 'TYPE_CONFLICT', %s) RETURNING id",
+                (seed["table"], long_name),
+            ).fetchone()[0]
+            try:
+                out = narrow(monkeypatch, "dlq", "inspect", str(row_id))
+                assert long_name in "".join(out.replace("│", "").split())
+            finally:
+                conn.execute("DELETE FROM dlq_ingestion_failures WHERE id = %s", (row_id,))
+
+
+# ── Statements are shown whole ───────────────────────────────────────────────
+
+
+@pytest.fixture
+def long_statement():
+    """One migration and one DLQ entry with a long statement, in their own table."""
+    table = f"cli_s_{uuid.uuid4().hex[:8]}"
+    names = ", ".join(f"col_{i}" for i in range(30))
+    statement = f'INSERT INTO "{table}" ({names}) VALUES (\'{"v" * 150}\') -- END_OF_SQL'
+    conn = psycopg.connect(TEST_DSN, autocommit=True)
+    try:
+        conn.execute(
+            "INSERT INTO schema_migration_log (table_name, ddl_statement, drift_type) "
+            "VALUES (%s, %s, 'LLM_GENERATED')", (table, statement),
+        )
+        dlq_id = conn.execute(
+            "INSERT INTO dlq_ingestion_failures "
+            "(target_table, raw_payload, failure_reason, last_attempted_sql) "
+            "VALUES (%s, '{}', 'TYPE_CONFLICT', %s) RETURNING id", (table, statement),
+        ).fetchone()[0]
+        yield table, dlq_id, statement
+    finally:
+        conn.execute("DELETE FROM schema_migration_log WHERE table_name = %s", (table,))
+        conn.execute("DELETE FROM dlq_ingestion_failures WHERE target_table = %s", (table,))
+        conn.close()
+
+
+class TestWholeStatement:
+    @pytest.mark.parametrize("width", [37, 60, 80, 200])
+    @pytest.mark.parametrize("command", ["history", "inspect"])
+    def test_nothing_is_dropped_where_it_wraps(self, long_statement, monkeypatch, command, width):
+        table, dlq_id, statement = long_statement
+        monkeypatch.setenv("COLUMNS", str(width))
+        args = ("schema", "history", table) if command == "history" else ("dlq", "inspect", str(dlq_id))
+        result = invoke(*args)
+        assert result.exit_code == 0, result.output
+        # The panel's border characters and all white space aside.
+        squeezed = "".join(result.stdout.replace("│", "").split())
+        assert "".join(statement.split()) in squeezed

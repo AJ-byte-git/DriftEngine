@@ -116,7 +116,7 @@ def cli_db(monkeypatch):
 @pytest.fixture(scope="module")
 def rows():
     table = f"cli_w_{uuid.uuid4().hex[:8]}"
-    long_ddl = f'ALTER TABLE "{table}" ALTER COLUMN amount TYPE NUMERIC(20,6) USING amount::NUMERIC(20,6) ' \
+    long_ddl = f'ALTER TABLE "{table}" ALTER COLUMN amount TYPE NUMERIC(20,6) USING amount::NUMERIC ' \
                f'/* {"x" * 200} */ -- END_OF_DDL'
     ids: dict = {"table": table, "long_ddl": long_ddl}
 
@@ -497,3 +497,40 @@ class TestCtrlC:
         assert code == 130, err
         assert "outcome is unknown" in err and "driftengine" in err
         assert "nothing was changed" not in err and "Traceback" not in err
+
+
+# ── Old ADD COLUMN proposals ─────────────────────────────────────────────────
+
+
+@pytest.fixture
+def add_column(rows):
+    """A pending proposal that older versions made: ADD COLUMN, with column_name set."""
+    with psycopg.connect(TEST_DSN, autocommit=True) as conn:
+        row_id = conn.execute(
+            "INSERT INTO schema_migration_log "
+            "(table_name, column_name, ddl_statement, drift_type, status) "
+            "VALUES (%s, 'amount_v2', %s, 'TYPE_CONFLICT', 'PENDING_REVIEW') RETURNING id",
+            (rows["table"], f'ALTER TABLE "{rows["table"]}" ADD COLUMN amount_v2 TEXT'),
+        ).fetchone()[0]
+        yield row_id
+        conn.execute("DELETE FROM schema_migration_log WHERE id = %s", (row_id,))
+
+
+class TestOldAddColumnProposal:
+    @pytest.mark.parametrize("extra", [(), ("-r", "a", "--yes"), ("--json", "-r", "a", "--yes")])
+    def test_approve_is_refused_and_nothing_is_sent(self, api, add_column, extra):
+        result = invoke("migrations", "approve", add_column, *extra)
+        message = flat(error(result))
+        assert "can only be rejected" in message and "Nothing was sent" in message
+        assert f"driftengine migrations reject {add_column}" in message
+        assert result.stdout == "" and api.requests == []
+
+    def test_it_is_said_before_anything_is_asked(self, api, add_column, tty):
+        result = invoke("migrations", "approve", add_column, answers="alice\ny\n")
+        assert "can only be rejected" in error(result)
+        assert "Approving runs this DDL" not in result.stdout and api.requests == []
+
+    def test_reject_still_works(self, api, add_column):
+        result = invoke("migrations", "reject", add_column, "-r", "a", "-y")
+        assert result.exit_code == 0, result.output
+        assert [body["action"] for _, _, body in api.requests] == ["reject"]

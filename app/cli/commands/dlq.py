@@ -8,11 +8,9 @@ import typer
 from rich.console import Group
 from rich.padding import Padding
 from rich.panel import Panel
-from rich.syntax import Syntax
-from rich.table import Table
 from rich.text import Text
 
-from app.cli.output import console, cprint
+from app.cli.output import console, cprint, field_grid, print_records, sql_text
 from app.cli.util import (
     CliError,
     command_errors,
@@ -85,9 +83,8 @@ async def _list_impl(table: str | None, all_: bool, json_out: bool) -> None:
         counts = f"{len(rows)} total, {unresolved} unresolved" if all_ else f"{unresolved} unresolved"
         cprint(f"  DLQ entries   ({counts})")
         cprint()
-        t = Table(box=None, padding=(0, 2), header_style="bold")
-        for header in ("ID", "Table", "Reason", "Retries", "Age") + (("Resolved",) if all_ else ()):
-            t.add_column(header)
+        headers = ("ID", "Table", "Reason", "Retries", "Age") + (("Resolved",) if all_ else ())
+        records = []
         for r in rows:
             cells = [
                 Text(str(r["id"]), style="bold"),
@@ -98,8 +95,8 @@ async def _list_impl(table: str | None, all_: bool, json_out: bool) -> None:
             ]
             if all_:
                 cells.append(status_text("RESOLVED") if r["resolved"] else Text("no", style="muted"))
-            t.add_row(*cells)
-        cprint(t)
+            records.append(cells)
+        print_records(headers, records)
         cprint()
 
     emit(json_out, rows, render)
@@ -134,9 +131,7 @@ async def _inspect_impl(dlq_id: int, json_out: bool) -> None:
         return text
 
     def render() -> None:
-        grid = Table.grid(padding=(0, 2))
-        grid.add_column(style="bold", no_wrap=True)
-        grid.add_column()
+        grid = field_grid()
         grid.add_row("id", Text(str(row["id"])))
         grid.add_row("target_table", Text(row["target_table"], style="cyan"))
         grid.add_row("failure_reason", Text(row["failure_reason"], style="error"))
@@ -153,7 +148,7 @@ async def _inspect_impl(dlq_id: int, json_out: bool) -> None:
         if row["last_attempted_sql"]:
             parts += [
                 Text("\nlast_attempted_sql", style="bold"),
-                Syntax(row["last_attempted_sql"], "sql", theme="monokai", word_wrap=True, padding=(0, 1)),
+                Padding(sql_text(row["last_attempted_sql"]), (0, 1)),
             ]
         if row["pg_traceback"]:
             shown, more = truncate_lines(row["pg_traceback"], _TRACEBACK_LINES)
@@ -187,7 +182,7 @@ def resolve(
     json_out: bool = typer.Option(False, "--json", help="Output as JSON (needs --yes)"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
 ):
-    """Mark a DLQ entry resolved. Its payload is not sent again."""
+    """Mark a DLQ entry resolved; its payload is not sent again."""
     write = Write(check=f"driftengine dlq inspect {dlq_id}")
     with command_errors(json_out=json_out, quiet=quiet, interrupted=write.interrupted_message):
         row = read_row(_RESOLVE_SQL, dlq_id)
@@ -219,9 +214,7 @@ def resolve(
 
 def _show_for_resolve(row: dict) -> None:
     """What is about to be changed.  console, not cprint: --quiet must not hide a question."""
-    grid = Table.grid(padding=(0, 2))
-    grid.add_column(style="bold", no_wrap=True)
-    grid.add_column()
+    grid = field_grid()
     grid.add_row("table", Text(plain(row["target_table"]), style="cyan"))
     grid.add_row("failure_reason", Text(plain(row["failure_reason"]), style="error"))
     error, more = truncate_lines(row["pg_error_message"], _TRACEBACK_LINES)

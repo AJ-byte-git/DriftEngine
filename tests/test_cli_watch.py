@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -309,8 +310,26 @@ class TestPanel:
         assert "[red]t" in text and "s[/x]" in text and "[red]n" in text
         assert "\x1b" not in text
 
-    def test_narrow_terminal(self):
-        assert "inspector" in shown(watch.render_panel(JOB_ID, success(), 1.0, []), width=60)
+    @pytest.mark.parametrize("width", [60, 79])
+    def test_narrow_terminal(self, monkeypatch, width):
+        monkeypatch.setenv("COLUMNS", str(width))
+        data = success(result={"trace_inspector": {"drift_items": [{"drift_type": "ADDITIVE"}]}},
+                       terminal_reason="reason " * 20)
+        out = shown(watch.render_panel(JOB_ID, data, 1.0, ["notice " * 20]), width=width)
+        lines = [line.strip("│ ") for line in out.splitlines()]
+        assert max(len(line) for line in out.splitlines()) <= width
+        for field in (f"job: {JOB_ID}", "table: orders", "source: default", "status: SUCCESS",
+                      "attempt 1 of 3"):
+            assert field in lines
+        for name in NAMES:          # each node on one line, with its status and duration
+            assert sum(name in line.split() for line in lines) == 1, out
+        assert "1 drift item" in lines and "db ok" in lines
+
+    def test_80_columns_keeps_the_table(self, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "80")
+        out = shown(watch.render_panel(JOB_ID, success(), 1.0, []), width=80)
+        header = next(line for line in out.splitlines() if "Layer" in line)
+        assert "Node" in header and "Detail" in header
 
 
 # ── When a panel is drawn ────────────────────────────────────────────────────
@@ -677,3 +696,67 @@ class TestCtrlC:
         code, _, err = interrupt(api.url, "ingest", "send", "-", "-t", "orders")
         assert code == 130, err
         assert "nothing was sent" in err and api.posts == []
+
+
+# ── --timeout ────────────────────────────────────────────────────────────────
+
+
+def assert_timed_out(result) -> None:
+    message = result.stderr
+    assert result.exit_code == 1, result.output
+    assert "Stopped watching after" in message and "The job is not affected." in message
+    assert f"Job id: {JOB_ID}" in message
+    assert f"driftengine jobs inspect {JOB_ID}" in message
+    assert "Traceback" not in message
+
+
+class TestTimeout:
+    @pytest.mark.parametrize("run", [send, lambda *a: track(JOB_ID, *a)], ids=["send", "track"])
+    def test_expires(self, api, run):
+        api.script = [job()]
+        result = run("--timeout", "0.2")
+        assert_timed_out(result)
+        assert result.stdout == ""
+        assert len(api.posts) <= 1          # nothing but the submission is written
+
+    def test_json(self, api):
+        api.script = [job()]
+        result = track(JOB_ID, "--json", "--timeout", "0.2")
+        assert result.exit_code == 1 and result.stdout == ""
+        assert JOB_ID in json.loads(result.stderr)["error"]
+
+    def test_quiet_does_not_hide_it(self, api):
+        api.script = [job()]
+        assert_timed_out(track(JOB_ID, "--quiet", "--timeout", "0.2"))
+
+    def test_the_panel_stays(self, api, frames):
+        api.script = [job()]
+        result = track(JOB_ID, "--timeout", "0.2")
+        assert_timed_out(result)
+        assert "status: RUNNING" in result.stdout
+
+    def test_cuts_a_slow_request_short(self, api):
+        api.script = [job()]
+        api.on_get = lambda: api.release.wait(20)
+        started = time.monotonic()
+        assert_timed_out(track(JOB_ID, "--timeout", "0.3"))
+        assert time.monotonic() - started < watch.REQUEST_TIMEOUT_S
+
+    def test_a_job_that_finishes_in_time(self, api):
+        api.script = [job(), success()]
+        assert track(JOB_ID, "--timeout", "30").exit_code == 0
+
+    def test_off_by_default(self, api):
+        api.script = [job()] * 30 + [success()]
+        assert track().exit_code == 0
+
+    def test_without_watch_nothing_is_sent(self, api):
+        result = runner.invoke(app, ["ingest", "send", str(FIXTURE), "--timeout", "5"])
+        assert "--timeout only applies with --watch" in error_of(result)
+        assert api.posts == [] and api.gets == []
+
+    @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+    @pytest.mark.parametrize("run", [send, lambda *a: track(JOB_ID, *a)], ids=["send", "track"])
+    def test_not_a_positive_number(self, api, run, value):
+        assert "above 0" in error_of(run("--timeout", value))
+        assert api.posts == [] and api.gets == []
