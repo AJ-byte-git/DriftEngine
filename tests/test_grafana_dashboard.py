@@ -1,8 +1,9 @@
 """
 tests/test_grafana_dashboard.py
 ───────────────────────────────
-The provisioned Grafana dashboard only queries metrics the code defines, and
-Prometheus scrapes both processes.  No Grafana or Prometheus needed.
+The provisioned Grafana dashboard and the Prometheus alert rules only query metrics the
+code defines, and Prometheus scrapes both processes.  No Grafana or Prometheus needed, so
+no PromQL is executed here.
 """
 
 from __future__ import annotations
@@ -12,11 +13,13 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 from app.config import Settings
 from app.observability import metrics
 
-INFRA = Path(__file__).resolve().parent.parent / "infra"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+INFRA = REPO_ROOT / "infra"
 BOARD = json.loads(
     (INFRA / "grafana/provisioning/dashboards/json/driftengine.json").read_text())
 
@@ -80,3 +83,47 @@ def test_prometheus_scrapes_both_processes():
     assert 'targets: ["app:8000"]' in config
     port = Settings.model_fields["worker_metrics_port"].default
     assert f'targets: ["worker:{port}"]' in config
+
+
+# ── Alert rules ───────────────────────────────────────────────────────────────
+
+RULES = [
+    rule for group in yaml.safe_load((INFRA / "prometheus/alerts.yml").read_text())["groups"]
+    for rule in group["rules"]
+]
+
+
+def test_prometheus_loads_the_rules_file():
+    path = "/etc/prometheus/alerts.yml"
+    config = yaml.safe_load((INFRA / "prometheus/prometheus.yml").read_text())
+    assert config["rule_files"] == [path]
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())
+    assert f"./infra/prometheus/alerts.yml:{path}:ro" in compose["services"]["prometheus"]["volumes"]
+
+
+@pytest.mark.parametrize("rule", RULES, ids=lambda r: r["alert"])
+def test_alert_rule(rule):
+    assert set(rule) <= {"alert", "expr", "for", "labels", "annotations"}
+    assert _queried(rule["expr"]) <= _defined()
+    grouped = re.search(r"by \(([^)]*)\)", rule["expr"])[1].replace(" ", "").split(",")
+    used = set(re.findall(r"\$labels\.(\w+)", " ".join(rule["annotations"].values())))
+    assert used <= set(grouped)
+
+
+def test_a_failed_dead_letter_write_shows_on_the_worker_with_its_first_occurrence():
+    """The rule compares the counter with 0, so it needs no second failure to fire."""
+    from prometheus_client import generate_latest
+
+    assert [r["expr"] for r in RULES if r["alert"] == "DeadLetterWriteFailed"] == [
+        "sum by (table, failure_reason) (dlq_write_failures_total) > 0"]
+    metrics.record_dlq_write_failure("alert_rule_test", "TYPE_CONFLICT")
+    text = generate_latest(metrics.WORKER_REGISTRY).decode()
+    assert re.search(r'dlq_write_failures_total\{failure_reason="TYPE_CONFLICT",'
+                     r'table="(alert_rule_test|other)"\} [1-9]', text)
+
+
+def test_every_published_port_is_loopback_only():
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())
+    ports = [p for service in compose["services"].values() for p in service.get("ports", [])]
+    assert len(ports) == 5
+    assert all(str(p).startswith("127.0.0.1:") for p in ports)
