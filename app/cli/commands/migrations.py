@@ -118,8 +118,10 @@ _CONSEQUENCES = {
 
 @app.command("approve")
 def approve(
-    migration_id: int = typer.Argument(..., help="Migration id"),
-    reviewer: str | None = typer.Option(None, "--reviewer", "-r", help="Your name (asked if left out)"),
+    migration_id: int = typer.Argument(..., help="Migration id", show_default=False),
+    reviewer: str | None = typer.Option(
+        None, "--reviewer", "-r", help="Your name (asked if left out)", show_default=False
+    ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation"),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON (needs --yes)"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
@@ -130,8 +132,10 @@ def approve(
 
 @app.command("reject")
 def reject(
-    migration_id: int = typer.Argument(..., help="Migration id"),
-    reviewer: str | None = typer.Option(None, "--reviewer", "-r", help="Your name (asked if left out)"),
+    migration_id: int = typer.Argument(..., help="Migration id", show_default=False),
+    reviewer: str | None = typer.Option(
+        None, "--reviewer", "-r", help="Your name (asked if left out)", show_default=False
+    ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation"),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON (needs --yes)"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),

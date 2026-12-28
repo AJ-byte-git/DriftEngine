@@ -124,7 +124,7 @@ def _duration_s(row: dict) -> float | None:
 
 @app.command("inspect")
 def inspect(
-    job_id: str = typer.Argument(..., help="Job id (or a unique prefix of it)"),
+    job_id: str = typer.Argument(..., help="Job id (or a unique prefix of it)", show_default=False),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
 ):
@@ -200,11 +200,11 @@ async def _inspect_impl(job_id: str, json_out: bool) -> None:
 
 @app.command("track")
 def track(
-    job_id: str = typer.Argument(..., help="Full job id"),
+    job_id: str = typer.Argument(..., help="Full job id", show_default=False),
     json_out: bool = typer.Option(False, "--json", help="Output only the final result, as JSON"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
     timeout: Optional[float] = typer.Option(
-        None, "--timeout", help="Stop watching after this many seconds; the job keeps running"
+        None, "--timeout", help="Stop watching after this many seconds; the job keeps running", show_default=False
     ),
 ):
     """Follow a job's pipeline until it finishes; exit 0 only for SUCCESS."""

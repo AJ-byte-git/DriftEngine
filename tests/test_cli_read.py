@@ -27,7 +27,7 @@ from app.cli.util import fmt_age, fmt_duration, truncate_lines, validate_table_n
 from app.config import settings
 from tests.conftest import TEST_DSN, TEST_REDIS_URL
 
-runner = CliRunner()
+runner = CliRunner(mix_stderr=False)
 
 CLOSED_PORT_DSN = "postgresql://nobody:nopass@localhost:1/nodb"
 CLOSED_REDIS_URL = "redis://localhost:1/0"

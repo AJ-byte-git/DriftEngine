@@ -27,7 +27,7 @@ from app.cli.main import app
 from app.cli.util import command_errors
 from app.config import settings
 
-runner = CliRunner()
+runner = CliRunner(mix_stderr=False)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIVE_REDIS_URL = "redis://localhost:6380/15"  # never DB 0
@@ -241,7 +241,7 @@ class TestDatabaseError:
     def test_quiet_exit_1_prints_error_only(self):
         result = runner.invoke(app, ["system", "health", "--quiet"])
         assert result.exit_code == 1
-        assert "Error: database:" in result.output
+        assert "Error: database:" in result.stderr
         assert "System Health" not in result.output
         assert "Traceback" not in result.output
 

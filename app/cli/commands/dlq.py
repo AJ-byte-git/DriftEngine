@@ -48,7 +48,7 @@ _JSON_PREVIEW_LINES = 12
 
 @app.command("list")
 def list_dlq(
-    table: str | None = typer.Option(None, "--table", "-t", help="Only this target table"),
+    table: str | None = typer.Option(None, "--table", "-t", help="Only this target table", show_default=False),
     all_: bool = typer.Option(False, "--all", "-a", help="Include resolved entries"),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
@@ -104,7 +104,7 @@ async def _list_impl(table: str | None, all_: bool, json_out: bool) -> None:
 
 @app.command("inspect")
 def inspect(
-    dlq_id: int = typer.Argument(..., help="DLQ entry id"),
+    dlq_id: int = typer.Argument(..., help="DLQ entry id", show_default=False),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
 ):
@@ -174,9 +174,9 @@ _RESOLVE_SQL = """
 
 @app.command("resolve")
 def resolve(
-    dlq_id: int = typer.Argument(..., help="DLQ entry id"),
+    dlq_id: int = typer.Argument(..., help="DLQ entry id", show_default=False),
     reviewer: str | None = typer.Option(
-        None, "--reviewer", "-r", help="Your name (asked if left out; not stored for DLQ entries)"
+        None, "--reviewer", "-r", help="Your name (asked if left out; not stored for DLQ entries)", show_default=False
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation"),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON (needs --yes)"),

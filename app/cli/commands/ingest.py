@@ -143,9 +143,9 @@ async def _post(body: bytes, path: str, timeout_s: float) -> httpx.Response:
 
 @app.command("send")
 def send(
-    file: Optional[Path] = typer.Argument(None, help="JSON file path, or - for stdin"),
+    file: Optional[Path] = typer.Argument(None, help="JSON file path, or - for stdin", show_default=False),
     table: Optional[str] = typer.Option(
-        None, "--table", "-t", help='Target table (when the JSON has no "table" key)'
+        None, "--table", "-t", help='Target table (when the JSON has no "table" key)', show_default=False
     ),
     watch: bool = typer.Option(False, "--watch", "-w", help="Show the pipeline live while it runs"),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
@@ -155,6 +155,7 @@ def send(
         None,
         "--timeout",
         help="With --watch: stop watching after this many seconds; the job keeps running",
+        show_default=False,
     ),
 ):
     """Send a JSON payload through the pipeline and wait for the result."""

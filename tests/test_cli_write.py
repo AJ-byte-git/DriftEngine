@@ -33,7 +33,7 @@ from app.cli.main import app
 from app.config import settings
 from tests.conftest import TEST_DSN
 
-runner = CliRunner()
+runner = CliRunner(mix_stderr=False)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLOSED_PORT_URL = "http://localhost:1"
