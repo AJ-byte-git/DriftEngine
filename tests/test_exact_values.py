@@ -9,6 +9,7 @@ was not kept exactly (session B6 follow-up).
      (the inspector now stops such a value first, test_type_conflicts.py)
   3. LLM DDL could narrow a column that has data                  → refused, never run
   4. of two equal keys in the JSON body the last one won          → 422
+  5. a long decimal was rounded by the JSON parser                 → 422
 
 Postgres: etl_test (localhost:5433).  Redis: DB 15 on localhost:6380.
 """
@@ -24,11 +25,15 @@ import pytest
 
 from app.agent import llm_agent
 from app.cache import get_redis
+from app.config import settings
 from app.agent.rule_engine import DDLProposal
 from app.execution.ddl_runner import DDLExecutionError, run_ddl
 from app.execution.insert_builder import build_insert
 from app.execution.verified_insert import ValueNotKeptError, execute_verified_insert
 from app.graph.nodes import ddl_node as ddl_node_mod
+from app.ingestion import schema_normalizer
+from app.ingestion.adapters.flat_json_adapter import FlatJsonAdapter
+from app.ingestion.models import NormalizedPayload
 from app.inspector.catalog import ColumnDefinition
 from app.inspector import drift
 from app.inspector.drift import DriftType, classify_drift
@@ -462,3 +467,85 @@ async def test_equal_keys_in_different_objects_are_fine(table, client, no_heal, 
     body = await _send(client, table, {"items": [{"a": 1, "A": 2}, {"a": 3}]})
     assert body["terminal_status"] == "SUCCESS", body["terminal_reason"]
     assert await _query(f"SELECT items FROM {table}") == [([{"a": 1, "A": 2}, {"a": 3}],)]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# A number or text that cannot be kept is refused, in every source format
+# ═══════════════════════════════════════════════════════════════════════════════
+
+_FORMATS = {
+    "flat_json": '{"table": "@", "payload": {"ok": 1, "amount": #}}',
+    "nested_json": '{"meta": {"table": "@"}, "data": {"ok": 1, "amount": #}}',
+    "key_value": '{"table": "@", "fields": [{"key": "ok", "value": 1}, {"key": "amount", "value": #}]}',
+}
+_ROUNDED = [
+    "12345678901234567.89", "0.1234567890123456789", "-1.00000000000000000001", "1e400", "-1e400",
+    "1e-400", "1e99999999999999999999", "NaN", "Infinity", "-Infinity",
+    '{"deep": [1, {"x": 12345678901234567.89}]}', "[1.5, 1e400]",
+]
+
+
+@pytest.fixture(params=sorted(_FORMATS))
+def send(request, client, table, monkeypatch):
+    """POST one record whose "amount" is the given JSON text, in one source format."""
+    monkeypatch.setattr(settings, "source_adapters", {"src": request.param})
+
+    async def post(value: str):
+        body = _FORMATS[request.param].replace("@", table).replace("#", value)
+        return await client.post("/ingest/sync", content=body.encode(), headers={
+            "Content-Type": "application/json", "X-Source-ID": "src"})
+
+    return post
+
+
+@pytest.mark.parametrize("value", _ROUNDED)
+async def test_a_number_that_would_change_is_422(send, table, spy, value):
+    detail = _assert_detail_only(await send(value), 422)["detail"]
+    assert "'amount' holds a number that cannot be stored exactly" in detail
+    assert "12345678901234567" not in detail
+    assert spy.calls == 0 and not await _exists(table)
+
+
+@pytest.mark.parametrize("value, says", [
+    ('"a\\u0000b"', "NUL"), ('{"a": ["\\u0000"]}', "NUL"), ('{"\\u0000": 1}', "NUL"),
+    ('"\\ud800"', "surrogate"), ('{"\\udc00x": 1}', "surrogate"),
+])
+async def test_text_postgres_cannot_store_is_422(send, table, spy, value, says):
+    detail = _assert_detail_only(await send(value), 422)["detail"]
+    assert "'amount' holds" in detail and says in detail
+    assert spy.calls == 0 and not await _exists(table)
+
+
+@pytest.mark.parametrize("value, stored", [
+    ("0.1", "0.1"), ("1.10", "1.1"), ("1e5", "100000"), ("-0.5", "-0.5"), ("5e-324", "5e-324"),
+    ("1.7976931348623157e308", "1.7976931348623157e+308"),
+    ("123456789012345678901234567890", "123456789012345678901234567890"),
+    ('"12345678901234567.89"', "12345678901234567.89"), ('"\\ud83d\\ude00"', "\U0001f600"),
+])
+async def test_a_value_that_can_be_kept_is(send, table, value, stored):
+    response = await send(value)
+    assert response.json()["terminal_status"] == "SUCCESS", response.text
+    rows = await _query(f"SELECT amount::text AS amount FROM {table}")
+    assert rows == [(stored,)]
+
+
+async def test_a_long_decimal_as_a_string_is_exact_in_a_numeric_column(send, table):
+    async with await psycopg.AsyncConnection.connect(_PLAIN_DSN, autocommit=True) as conn:
+        await conn.execute(
+            f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, ok INT, amount NUMERIC)")
+    assert (await send('"12345678901234567.89"')).json()["terminal_status"] == "SUCCESS"
+    rows = await _query(f"SELECT amount::text AS amount FROM {table}")
+    assert rows == [("12345678901234567.89",)]
+
+
+def test_keys_the_adapter_ignores_may_hold_any_number():
+    normalized = FlatJsonAdapter().normalize(b'{"table": "t", "payload": {"a": 1}, "ts": 1e400}')
+    assert schema_normalizer.validate(normalized).payload == {"a": 1}
+
+
+def test_a_deeply_nested_value_is_checked_without_recursion():
+    value = []
+    for _ in range(50_000):
+        value = [value]
+    normalized = NormalizedPayload(target_table="t", payload={"a": value}, source_id="s")
+    assert schema_normalizer.validate(normalized).payload["a"] is value

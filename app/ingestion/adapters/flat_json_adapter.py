@@ -15,11 +15,13 @@ absent they become ``""`` / ``{}`` so the normalizer reports the usual 422.
 from __future__ import annotations
 
 import json
-from typing import Any, Callable
+import math
+from decimal import Decimal
+from typing import Any
 
 from app.ingestion.adapters.base_adapter import SourceAdapter
 from app.ingestion.errors import MalformedBodyError, PayloadValidationError
-from app.ingestion.models import NormalizedPayload
+from app.ingestion.models import InexactNumber, NormalizedPayload
 
 DEFAULT_SOURCE_ID = "default"
 
@@ -41,15 +43,28 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
-def parse_json_body(
-    raw_body: bytes, parse_float: Callable[[str], Any] | None = None
-) -> Any:
+def _exact_float(text: str) -> float | InexactNumber:
+    """The float that is stored, as its shortest text, as exactly the number *text*."""
+    number = float(text)
+    try:
+        exact = math.isfinite(number) and Decimal(repr(number)) == Decimal(text)
+    except ArithmeticError:                                 # an absurd exponent
+        exact = False
+    return number if exact else InexactNumber()
+
+
+def parse_json_body(raw_body: bytes) -> Any:
     """``json.loads`` with the ingestion layer's error types.
 
     Invalid JSON is 400.  A key that appears twice in one object, at any depth, is 422.
+    A number that a float cannot keep comes back as an ``InexactNumber``, which
+    ``schema_normalizer`` refuses (422) if it is part of the payload.
     """
     try:
-        return json.loads(raw_body, object_pairs_hook=_unique_keys, parse_float=parse_float)
+        return json.loads(
+            raw_body, object_pairs_hook=_unique_keys, parse_float=_exact_float,
+            parse_constant=lambda _name: InexactNumber(),   # NaN, Infinity, -Infinity
+        )
     # ValueError: JSONDecodeError, UnicodeDecodeError, an integer of over 4300 digits.
     except (ValueError, RecursionError) as exc:
         raise MalformedBodyError(f"Request body is not valid JSON: {exc}") from exc

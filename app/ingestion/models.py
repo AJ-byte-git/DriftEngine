@@ -10,6 +10,11 @@ from dataclasses import dataclass
 from typing import Any
 
 
+class InexactNumber:
+    """Stands for a JSON number that a float would change: 0.1234567890123456789, 1e400,
+    NaN.  The parser leaves it in the body, and whoever knows the key refuses it."""
+
+
 @dataclass(frozen=True)
 class NormalizedPayload:
     """``{payload, target_table, source_id}`` — what enters the gateway layer."""
