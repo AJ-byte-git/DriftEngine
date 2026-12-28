@@ -251,7 +251,8 @@ export interface PendingMigration {
   status: string
   reviewed_by: string | null
   rag_context_used: Record<string, unknown>[] | null
-  approvable?: boolean // false: approving is refused; a missing field means true
+  column_name?: string | null // set: the change has not run, and approving runs it
+  approvable?: boolean // false: it can only be rejected; a missing field means true
 }
 
 export interface UnresolvedDLQ {
@@ -282,6 +283,7 @@ export interface MigrationReviewResponse {
   id: number
   status: string
   reviewed_by: string
+  executed: boolean // true: this review ran the DDL
 }
 
 export interface DLQResolveRequest {

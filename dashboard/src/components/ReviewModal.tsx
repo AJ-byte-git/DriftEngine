@@ -2,7 +2,7 @@
  * ReviewModal
  * ─────────────────────────────────────────────────────────────────────────────
  * Shared modal for three actions:
- *   - approve  → sets migration status = APPLIED
+ *   - approve  → runs a change that never ran, sets migration status = APPLIED
  *   - reject   → sets migration status = ROLLED_BACK
  *   - resolve  → marks DLQ entry resolved = TRUE
  *
@@ -19,7 +19,7 @@ export type ReviewAction = 'approve' | 'reject' | 'resolve'
 interface ReviewModalProps {
   action: ReviewAction
   description: string
-  /** A change that never ran: rejecting it is remembered for its column. */
+  /** A change that never ran: approving runs it, rejecting is remembered for its column. */
   unrun?: boolean
   onConfirm: (reviewerName: string) => void
   onCancel: () => void
@@ -150,6 +150,15 @@ export default function ReviewModal({
           </div>
 
           {/* Action note */}
+          {action === 'approve' && (
+            <p className="text-xs text-amber-400 bg-amber-950/30 border border-amber-900
+                           rounded-lg px-3 py-2">
+              {unrun
+                ? '⚠ Approving changes the column type in the database now, and this cannot be undone from here. Payloads already in the dead-letter queue are not replayed.'
+                : 'This change has already run. Approving only records your review.'}
+            </p>
+          )}
+
           {action === 'reject' && (
             <p className="text-xs text-amber-400 bg-amber-950/30 border border-amber-900
                            rounded-lg px-3 py-2">

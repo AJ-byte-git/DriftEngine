@@ -1,24 +1,32 @@
-"""app/cli/commands/dlq.py — `dlq list | inspect` (read-only); resolve is Phase 5."""
+"""app/cli/commands/dlq.py — `dlq list | inspect | resolve`.
+
+list and inspect read the database; resolve goes over HTTP (app/cli/writes.py).
+"""
 import json
 
 import typer
 from rich.console import Group
+from rich.padding import Padding
 from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from app.cli.output import cprint
+from app.cli.output import console, cprint
 from app.cli.util import (
     CliError,
+    command_errors,
     emit,
     fetch_all,
     fmt_age,
+    plain,
+    run_async,
     run_command,
     status_text,
     truncate_lines,
     validate_table_name,
 )
+from app.cli.writes import Write, confirm, read_row, require_confirmable, reviewer_name
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -160,14 +168,74 @@ async def _inspect_impl(dlq_id: int, json_out: bool) -> None:
     emit(json_out, row, render)
 
 
-# ── resolve: Phase 5 (over HTTP) ─────────────────────────────────────────────
+# ── resolve ──────────────────────────────────────────────────────────────────
+
+_RESOLVE_SQL = """
+    SELECT id, target_table, failure_reason, pg_error_message, resolved
+    FROM dlq_ingestion_failures
+    WHERE id = %s
+"""
 
 
 @app.command("resolve")
 def resolve(
     dlq_id: int = typer.Argument(..., help="DLQ entry id"),
-    reviewer: str = typer.Option(None, "--reviewer", "-r", help="Reviewer name"),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
+    reviewer: str | None = typer.Option(
+        None, "--reviewer", "-r", help="Your name (asked if left out; not stored for DLQ entries)"
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation"),
+    json_out: bool = typer.Option(False, "--json", help="Output as JSON (needs --yes)"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
 ):
-    """Mark a DLQ entry resolved (available in Phase 5)."""
-    cprint("[muted](available in Phase 5)[/muted]")
+    """Mark a DLQ entry resolved. Its payload is not sent again."""
+    write = Write(check=f"driftengine dlq inspect {dlq_id}")
+    with command_errors(json_out=json_out, quiet=quiet, interrupted=write.interrupted_message):
+        row = read_row(_RESOLVE_SQL, dlq_id)
+        if row is None:
+            raise CliError(f"DLQ entry not found: {dlq_id}")
+        if row["resolved"]:
+            emit(
+                json_out,
+                {"id": dlq_id, "resolved": True, "already_resolved": True},
+                lambda: cprint(f"\n  DLQ entry #{dlq_id} is already resolved. Nothing was sent.\n"),
+            )
+            return
+        require_confirmable(yes, json_out)
+        name = reviewer_name(reviewer, json_out)
+        if not yes:
+            _show_for_resolve(row)
+            confirm(f"Resolve DLQ entry #{dlq_id}?")
+
+        result = run_async(write.patch(f"/dashboard/dlq/{dlq_id}/resolve", {"reviewer_name": name}))
+        # The reviewer is left out on purpose: the server does not store it for DLQ entries.
+        emit(
+            json_out,
+            {"id": result["id"], "resolved": True},
+            lambda: cprint(Text.assemble(
+                "\n  ", ("✓", "success"), f"  DLQ entry #{dlq_id} marked resolved.\n"
+            )),
+        )
+
+
+def _show_for_resolve(row: dict) -> None:
+    """What is about to be changed.  console, not cprint: --quiet must not hide a question."""
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="bold", no_wrap=True)
+    grid.add_column()
+    grid.add_row("table", Text(plain(row["target_table"]), style="cyan"))
+    grid.add_row("failure_reason", Text(plain(row["failure_reason"]), style="error"))
+    error, more = truncate_lines(row["pg_error_message"], _TRACEBACK_LINES)
+    if error:
+        shown = Text("\n".join(plain(line) for line in error.splitlines()))
+        if more:
+            shown.append(f"\n({more} more lines)", style="muted")
+        grid.add_row("error", shown)
+    grid.add_row("status", Text("unresolved", style="warning"))
+
+    console.print(f"\n  DLQ entry #{row['id']}\n", style="bold")
+    console.print(Padding(grid, (0, 0, 0, 2)))
+    console.print()
+    console.print(
+        "  Resolving only marks the entry as handled: its payload is not sent again.\n",
+        style="warning",
+    )

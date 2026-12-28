@@ -16,6 +16,7 @@ from typing import Any
 
 from psycopg import AsyncConnection
 
+from app.inspector.catalog import ColumnDefinition
 from app.validation.syntax import get_parse_tree
 
 # information_schema.data_type → the name pglast gives the same type.
@@ -27,6 +28,8 @@ _TYPE_NAMES = {
     "timestamp with time zone": "timestamptz", "timestamp without time zone": "timestamp",
     "time without time zone": "time", "time with time zone": "timetz",
 }
+
+_DATA_TYPES = {short: name for name, short in _TYPE_NAMES.items()}
 
 # Changes of type that keep every value.  float → numeric is not one (15 digits survive),
 # and neither is int8 → float8.
@@ -75,18 +78,51 @@ def _type_of(type_name: Any) -> tuple[str, list[int]]:
     return type_name.names[-1].sval, typmods
 
 
+def _type_command(sql: str) -> tuple[str, Any] | None:
+    """(table, subcommand) of an ``ALTER COLUMN ... TYPE``; None for any other statement."""
+    statement = get_parse_tree(sql)[0].stmt
+    commands = getattr(statement, "cmds", None) or ()
+    command = next((c for c in commands if c.subtype.name == "AT_AlterColumnType"), None)
+    return None if command is None else (statement.relation.relname, command)
+
+
+def column_after(sql: str) -> ColumnDefinition | None:
+    """The column as *sql* would leave it, for ``column_fit.column_holds``.
+
+    None if *sql* is not ``ALTER COLUMN ... TYPE`` or its type is not one listed above.
+    *sql* must already have passed the allowlist.
+    """
+    found = _type_command(sql)
+    if found is None:
+        return None
+    new, typmods = _type_of(found[1].def_.typeName)
+    if new not in _DATA_TYPES:
+        return None
+    column = ColumnDefinition(
+        column_name=found[1].name, data_type=_DATA_TYPES[new], ordinal_position=0,
+        is_nullable="YES", udt_name=new,
+    )
+    if typmods and new == "numeric":
+        column.numeric_precision = typmods[0]
+        column.numeric_scale = typmods[1] if len(typmods) > 1 else 0
+    elif typmods and new in ("varchar", "bpchar"):
+        column.character_maximum_length = typmods[0]
+    elif typmods:
+        column.datetime_precision = typmods[0]
+    return column
+
+
 async def lossy_type_change(sql: str, conn: AsyncConnection) -> str | None:
     """Why *sql* could lose or alter existing values, or None if it cannot.
 
     None for every statement that is not ``ALTER COLUMN ... TYPE``.  *sql* must already
     have passed the allowlist.
     """
-    statement = get_parse_tree(sql)[0].stmt
-    commands = getattr(statement, "cmds", None) or ()
-    command = next((c for c in commands if c.subtype.name == "AT_AlterColumnType"), None)
-    if command is None:
+    found = _type_command(sql)
+    if found is None:
         return None
-    table, name = statement.relation.relname, command.name
+    table, command = found
+    name = command.name
     new, typmods = _type_of(command.def_.typeName)
 
     # USING may be the column, or the column cast straight to the new type.  A detour

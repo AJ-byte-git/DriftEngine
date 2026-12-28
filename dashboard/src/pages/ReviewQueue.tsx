@@ -154,13 +154,14 @@ export default function ReviewQueue() {
     setSubmitting(true)
     try {
       if (modal.type === 'migration') {
-        await reviewApi.reviewMigration(modal.id, {
+        const { executed } = await reviewApi.reviewMigration(modal.id, {
           action: modal.action as 'approve' | 'reject',
           reviewer_name: reviewerName,
         })
         toast.success(
           modal.action === 'approve'
-            ? `Migration #${modal.id} approved by ${reviewerName}`
+            ? `Migration #${modal.id} approved by ${reviewerName}${
+                executed ? '. The column type has been changed.' : ''}`
             : `Migration #${modal.id} rejected by ${reviewerName}`,
         )
       } else {
@@ -171,12 +172,12 @@ export default function ReviewQueue() {
       setModal(null)
     } catch (err: unknown) {
       const refusal = conflictDetail(err)
-      toast.error(refusal ?? apiErrorMessage(err))
-      // A refusal means the list is out of date, and retrying would be refused again.
-      if (refusal !== null) {
-        await refreshQueue()
-        setModal(null)
-      }
+      // Long enough to read: the server explains why nothing was changed.
+      toast.error(refusal ?? apiErrorMessage(err), { duration: 10_000 })
+      // Retrying a refusal would be refused again; after anything else it may work.
+      if (refusal !== null) setModal(null)
+      // The list may be out of date. Not awaited: the database may be down.
+      void refreshQueue()
     } finally {
       setSubmitting(false)
     }
@@ -254,13 +255,14 @@ export default function ReviewQueue() {
                         setModal({
                           type: 'migration', action: 'approve',
                           id: m.id, description: m.ddl_statement,
+                          unrun: m.column_name != null,
                         })
                       }
                       onReject={() =>
                         setModal({
                           type: 'migration', action: 'reject',
                           id: m.id, description: m.ddl_statement,
-                          unrun: m.approvable === false,
+                          unrun: m.column_name != null,
                         })
                       }
                     />
@@ -429,7 +431,7 @@ function MigrationCard({ migration: m, onApprove, onReject }: MigrationCardProps
 
         {!approvable && (
           <p id={reasonId} className="text-xs text-amber-300">
-            Approving is not available yet: this change has not been run.
+            This proposal would not change the column&apos;s type, so it can only be rejected.
           </p>
         )}
       </div>
