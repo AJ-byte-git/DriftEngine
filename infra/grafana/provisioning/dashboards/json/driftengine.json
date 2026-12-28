@@ -225,7 +225,7 @@
     {
       "id": 7,
       "type": "piechart",
-      "title": "Drift types",
+      "title": "Drift types (since the worker started)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -264,7 +264,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (drift_type) (increase(drift_events_total[$__range]))",
+          "expr": "sum by (drift_type) (drift_events_total)",
           "legendFormat": "{{drift_type}}",
           "instant": true,
           "range": false
@@ -274,7 +274,7 @@
     {
       "id": 8,
       "type": "bargauge",
-      "title": "Tables with most drift",
+      "title": "Tables with most drift (since the worker started)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -310,7 +310,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "topk(10, sum by (table) (increase(drift_events_total{drift_type!=\"NO_DRIFT\"}[$__range])))",
+          "expr": "topk(10, sum by (table) (drift_events_total{drift_type!=\"NO_DRIFT\"}))",
           "legendFormat": "{{table}}",
           "instant": true,
           "range": false
