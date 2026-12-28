@@ -6,11 +6,17 @@ All CLI output must go through console.print() or print_error().
 Never use print() directly.
 """
 import json
+import os
 import sys
+import unicodedata
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Iterable, Sequence
 
 from rich.console import Console
+from rich.panel import Panel
+from rich.syntax import Syntax
+from rich.table import Table
+from rich.text import Text
 from rich.theme import Theme
 
 THEME = Theme({
@@ -70,8 +76,15 @@ def print_json(data: Any) -> None:
 
     Uses sys.stdout.write rather than print() — the CLI never calls print().
     """
-    sys.stdout.write(json.dumps(data, indent=2, default=_json_default) + "\n")
-    sys.stdout.flush()
+    text = json.dumps(data, indent=2, default=_json_default) + "\n"
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader is gone (`... | head`). Without this the flush at exit
+        # fails again and Python prints the exception.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(1)
 
 
 def print_error(message: str, exit_code: int = 1) -> None:
@@ -133,3 +146,64 @@ def terminal_width() -> int:
 
 def should_use_vertical(min_width: int = 80) -> bool:
     return console.width < min_width
+
+
+# ── Layout ───────────────────────────────────────────────────────────────────
+
+
+def field_grid() -> Table:
+    """An empty two-column grid for one record: label, value."""
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="bold", no_wrap=True)
+    grid.add_column(overflow="fold")   # the default, "ellipsis", cuts long words off
+    return grid
+
+
+def _fields_panel(fields: Iterable[tuple[str, Any]]) -> Panel:
+    grid = field_grid()
+    for label, value in fields:
+        grid.add_row(label, value)
+    return Panel(grid, border_style="dim", padding=(0, 1))
+
+
+def print_records(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> None:
+    """A table of records; under 80 columns, one field per line (cli-spec.md §6)."""
+    if should_use_vertical():
+        for row in rows:
+            cprint(_fields_panel(zip(headers, row)))
+        return
+    table = Table(box=None, padding=(0, 2), header_style="bold")
+    for header in headers:
+        table.add_column(header, overflow="fold")
+    for row in rows:
+        table.add_row(*row)
+    cprint(table)
+
+
+def print_fields(fields: Sequence[tuple[str, Any]], *, justify: str = "left") -> None:
+    """Named values, one per line; boxed under 80 columns like the records."""
+    if should_use_vertical():
+        cprint(_fields_panel(fields))
+        return
+    table = Table(show_header=False, box=None, padding=(0, 2))
+    table.add_column("label", style="bold")
+    table.add_column("value", justify=justify, overflow="fold")
+    for label, value in fields:
+        table.add_row(label, value)
+    cprint(table)
+
+
+def sql_text(statement: str) -> Text:
+    """*statement* highlighted as a Text, which wraps without losing characters.
+
+    Printing rich.Syntax(word_wrap=True) drops characters where it wraps.  Control
+    characters other than newline and tab become "?": they could hide part of the
+    statement.
+    """
+    shown = "".join(
+        c if c in "\n\t" or unicodedata.category(c) != "Cc" else "?"
+        for c in statement.replace("\r\n", "\n")
+    )
+    text = Syntax("", "sql", theme="monokai", word_wrap=True).highlight(shown)
+    text.rstrip()
+    return text

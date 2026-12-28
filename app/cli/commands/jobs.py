@@ -1,12 +1,12 @@
 """app/cli/commands/jobs.py — `jobs list | inspect | track` (all read-only)."""
 import json
+from typing import Optional
 
 import typer
 from rich.panel import Panel
-from rich.table import Table
 from rich.text import Text
 
-from app.cli.output import cprint
+from app.cli.output import cprint, field_grid, print_records
 from app.cli.util import (
     CliError,
     Submission,
@@ -96,11 +96,8 @@ async def _list_impl(status: str, limit: int, json_out: bool) -> None:
             cprint(f"  [muted]{msg}[/muted]")
             cprint()
             return
-        t = Table(box=None, padding=(0, 2), header_style="bold")
-        for header in ("ID", "Source", "Table", "Status", "Duration", "Age"):
-            t.add_column(header)
-        for r in rows:
-            t.add_row(
+        cells = [
+            (
                 Text(_short_id(r["id"]), style="cyan"),
                 Text(r["source_id"]),
                 Text(r["target_table"], style="cyan"),
@@ -108,7 +105,9 @@ async def _list_impl(status: str, limit: int, json_out: bool) -> None:
                 Text(fmt_duration(r["started_at"], r["completed_at"])),
                 Text(fmt_age(r["enqueued_at"]), style="muted"),
             )
-        cprint(t)
+            for r in rows
+        ]
+        print_records(("ID", "Source", "Table", "Status", "Duration", "Age"), cells)
         cprint()
 
     emit(json_out, jobs, render)
@@ -171,9 +170,7 @@ async def _inspect_impl(job_id: str, json_out: bool) -> None:
         return text
 
     def render() -> None:
-        grid = Table.grid(padding=(0, 2))
-        grid.add_column(style="bold", no_wrap=True)
-        grid.add_column()
+        grid = field_grid()
         grid.add_row("id", Text(job["id"], style="cyan"))
         grid.add_row("source_id", Text(job["source_id"]))
         grid.add_row("target_table", Text(job["target_table"], style="cyan"))
@@ -206,12 +203,15 @@ def track(
     job_id: str = typer.Argument(..., help="Full job id"),
     json_out: bool = typer.Option(False, "--json", help="Output only the final result, as JSON"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
+    timeout: Optional[float] = typer.Option(
+        None, "--timeout", help="Stop watching after this many seconds; the job keeps running"
+    ),
 ):
     """Follow a job's pipeline until it finishes; exit 0 only for SUCCESS."""
     from app.cli.tui.watch import watch_panel
 
     async def follow() -> str:
-        return await watch_panel(job_id, json_out=json_out)
+        return await watch_panel(job_id, json_out=json_out, timeout=timeout)
 
     submission = Submission(job_id=job_id, sent=True)
     terminal = run_command(

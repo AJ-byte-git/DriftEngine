@@ -330,7 +330,8 @@ def command_errors(
     except KeyboardInterrupt:
         if interrupted is not None:
             print_error(interrupted(), exit_code=130)
-        cprint("\n[muted]Interrupted.[/muted]")
+        if not json_out:  # with --json, stdout holds only JSON
+            cprint("\n[muted]Interrupted.[/muted]")
         raise typer.Exit(0)
     except typer.Exit:  # a RuntimeError, so it must be let through before Exception
         raise

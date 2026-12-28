@@ -1,10 +1,9 @@
 """app/cli/commands/schema.py — `schema show | history | stale` (read-only)."""
 import typer
-from rich.syntax import Syntax
-from rich.table import Table
+from rich.padding import Padding
 from rich.text import Text
 
-from app.cli.output import cprint
+from app.cli.output import cprint, print_records, sql_text
 from app.cli.util import (
     CliError,
     emit,
@@ -106,20 +105,19 @@ async def _show_impl(table: str, json_out: bool) -> None:
     ]
 
     def render() -> None:
-        t = Table(box=None, padding=(0, 2), header_style="bold")
-        for header in ("Column", "Type", "Nullable", "Default"):
-            t.add_column(header)
-        for c in columns:
-            t.add_row(
+        cells = [
+            (
                 Text(c["name"], style="cyan"),
                 Text(c["type"]),
                 Text("YES" if c["nullable"] else "NO"),
                 Text(c["default"] or "—", style="" if c["default"] else "muted"),
             )
+            for c in columns
+        ]
         cprint()
         cprint(Text.assemble("  Table: ", (table, "bold cyan"), f"   ({row_count:,} rows)"))
         cprint()
-        cprint(t)
+        print_records(("Column", "Type", "Nullable", "Default"), cells)
         cprint()
 
     emit(json_out, {"table": table, "row_count": row_count, "columns": columns}, render)
@@ -163,7 +161,7 @@ async def _history_impl(table: str, limit: int, json_out: bool) -> None:
                 (r["drift_type"], "cyan"), "   ",
                 status_text(r["status"]),
             ))
-            cprint(Syntax(r["ddl_statement"], "sql", theme="monokai", word_wrap=True, padding=(0, 1)))
+            cprint(Padding(sql_text(r["ddl_statement"]), (0, 2)))
         cprint()
 
     emit(json_out, rows, render)
@@ -199,19 +197,18 @@ async def _stale_impl(table: str | None, json_out: bool) -> None:
             cprint("  No stale column candidates.", style="muted")
             cprint()
             return
-        t = Table(box=None, padding=(0, 2), header_style="bold")
-        for header in ("Table", "Column", "Absent runs", "Last seen"):
-            t.add_column(header)
-        for r in rows:
-            t.add_row(
+        cells = [
+            (
                 Text(r["table_name"], style="cyan"),
                 Text(r["column_name"], style="cyan"),
                 Text(str(r["absent_runs"]), style="warning"),
                 Text(fmt_age(r["last_seen_at"]), style="muted"),
             )
+            for r in rows
+        ]
         cprint(f"  Stale column candidates   ({len(rows)})")
         cprint()
-        cprint(t)
+        print_records(("Table", "Column", "Absent runs", "Last seen"), cells)
         cprint()
 
     emit(json_out, rows, render)

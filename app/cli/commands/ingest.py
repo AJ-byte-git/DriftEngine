@@ -20,7 +20,7 @@ import typer
 
 from app.cli.commands import system
 from app.cli.output import is_tty
-from app.cli.tui.watch import watch_panel
+from app.cli.tui.watch import check_timeout, watch_panel
 from app.cli.util import (
     CliError,
     Submission,
@@ -151,15 +151,27 @@ def send(
     json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation (nothing asks yet)"),
+    timeout: Optional[float] = typer.Option(
+        None,
+        "--timeout",
+        help="With --watch: stop watching after this many seconds; the job keeps running",
+    ),
 ):
     """Send a JSON payload through the pipeline and wait for the result."""
     submission = Submission()
     flags = {"json_out": json_out, "quiet": quiet, "interrupted": submission.interrupted_message}
     # Read before the event loop starts: inside it, Ctrl+C cannot break a blocking read.
     with command_errors(**flags):
+        if timeout is not None and not watch:
+            raise CliError("--timeout only applies with --watch. Nothing was sent.")
+        check_timeout(timeout)
         body = build_body(_read_input(file), table)
-    impl = _send_and_watch if watch else _send_and_wait
-    terminal = run_command(impl, body, table, json_out, submission, **flags)
+    if watch:
+        terminal = run_command(
+            _send_and_watch, body, table, json_out, submission, timeout, **flags
+        )
+    else:
+        terminal = run_command(_send_and_wait, body, table, json_out, submission, **flags)
     if terminal != "SUCCESS":
         raise typer.Exit(1)
 
@@ -192,7 +204,11 @@ async def _send_and_wait(
 
 
 async def _send_and_watch(
-    body: bytes, table: Optional[str], json_out: bool, submission: Submission
+    body: bytes,
+    table: Optional[str],
+    json_out: bool,
+    submission: Submission,
+    timeout: Optional[float],
 ) -> str:
     """POST /ingest, follow the job, and return the terminal status."""
     submission.sent = True
@@ -203,4 +219,4 @@ async def _send_and_watch(
     if not isinstance(job_id, str) or not job_id:
         raise CliError("Unexpected response from the API: no job_id.")
     submission.job_id = job_id
-    return await watch_panel(job_id, table=table, json_out=json_out)
+    return await watch_panel(job_id, table=table, json_out=json_out, timeout=timeout)

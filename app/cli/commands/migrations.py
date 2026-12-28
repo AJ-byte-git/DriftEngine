@@ -3,15 +3,12 @@
 `list` reads the database; approve and reject go over HTTP (app/cli/writes.py).
 """
 import re
-import unicodedata
 
 import typer
 from rich.padding import Padding
-from rich.syntax import Syntax
-from rich.table import Table
 from rich.text import Text
 
-from app.cli.output import console, cprint
+from app.cli.output import console, cprint, field_grid, print_records, sql_text
 from app.cli.util import (
     CliError,
     command_errors,
@@ -79,22 +76,20 @@ async def _list_impl(status: str, json_out: bool) -> None:
         label = "Migrations" if status == "ALL" else f"Migrations ({status})"
         cprint(f"  {label}   ({len(rows)})")
         cprint()
-        t = Table(box=None, padding=(0, 2), header_style="bold")
-        for header in ("ID", "Table", "Drift type", "Status", "Age", "DDL"):
-            t.add_column(header)
+        records = []
         for r in rows:
             ddl = re.sub(r"\s+", " ", r["ddl_statement"]).strip()
             if len(ddl) > _DDL_PREVIEW_CHARS:
                 ddl = ddl[: _DDL_PREVIEW_CHARS - 1] + "…"
-            t.add_row(
+            records.append((
                 Text(str(r["id"]), style="bold"),
                 Text(r["table_name"], style="cyan"),
                 Text(r["drift_type"]),
                 status_text(r["status"]),
                 Text(fmt_age(r["applied_at"]), style="muted"),
                 Text(ddl),
-            )
-        cprint(t)
+            ))
+        print_records(("ID", "Table", "Drift type", "Status", "Age", "DDL"), records)
         cprint()
 
     emit(json_out, rows, render)
@@ -164,6 +159,8 @@ def _review(
                 f"Migration #{migration_id} is not waiting for review "
                 f"(status {row['status']}). Nothing was sent."
             )
+        if action == "approve":
+            _require_approvable(row)
         require_confirmable(yes, json_out)
         name = reviewer_name(reviewer, json_out)
         if not yes:
@@ -195,28 +192,39 @@ def _review(
         emit(json_out, result, render)
 
 
+def _require_approvable(row: dict) -> None:
+    """Refuse an approval the server would answer with 409 (ddl_runner.is_approvable).
+
+    A row with a column_name is run when approved, and only a type change of that
+    column may run: older versions also proposed ADD COLUMN.
+    """
+    if row["column_name"] is None:
+        return
+    from app.validation.allowlist import check_ddl_target
+
+    allowed = check_ddl_target(
+        row["ddl_statement"], row["table_name"], row["column_name"], type_change_only=True
+    )
+    if not allowed.passed:
+        raise CliError(
+            f"Migration #{row['id']} can only be rejected, not approved: "
+            f"{plain(allowed.failure_reason)}. Nothing was sent.\n"
+            f"  Reject it with: driftengine migrations reject {row['id']}"
+        )
+
+
 def _show_for_review(row: dict, action: str) -> None:
     """What is about to be changed.  console, not cprint: --quiet must not hide a question."""
-    grid = Table.grid(padding=(0, 2))
-    grid.add_column(style="bold", no_wrap=True)
-    grid.add_column()
+    grid = field_grid()
     grid.add_row("table", Text(plain(row["table_name"]), style="cyan"))
     column = row["column_name"]
     grid.add_row("column", Text("—", style="muted") if column is None else Text(plain(column), style="cyan"))
     grid.add_row("status", status_text(row["status"]))
 
-    # Line breaks stay; any other control character could hide part of the statement.
-    ddl = "".join(
-        c if c in "\n\t" or unicodedata.category(c) != "Cc" else "?" for c in row["ddl_statement"]
-    )
     console.print(f"\n  Migration #{row['id']}\n", style="bold")
     console.print(Padding(grid, (0, 0, 0, 2)))
     console.print()
-    # Highlighted to a Text, not printed as Syntax: Syntax(word_wrap=True) drops
-    # characters where it wraps, and the statement to be run must be shown whole.
-    statement = Syntax("", "sql", theme="monokai", word_wrap=True).highlight(ddl)
-    statement.rstrip()
-    console.print(Padding(statement, (0, 2)))
+    console.print(Padding(sql_text(row["ddl_statement"]), (0, 2)))
     console.print()
     console.print(Padding(Text(_CONSEQUENCES[action, column is not None], style="warning"), (0, 0, 0, 2)))
     console.print()

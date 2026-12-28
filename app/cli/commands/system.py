@@ -4,19 +4,10 @@ import asyncio
 import httpx
 import typer
 from rich.markup import escape
-from rich.table import Table
 from rich.text import Text
 
-from app.cli.output import (
-    cprint,
-    err_console,
-    friendly_error,
-    print_error,
-    print_json,
-    set_json_errors,
-    set_quiet,
-)
-from app.cli.util import emit, run_command, status_text
+from app.cli.output import cprint, print_fields, print_records
+from app.cli.util import CliError, command_errors, emit, run_command, status_text
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -46,28 +37,15 @@ def health(
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
 ):
     """Check database connectivity and system health."""
-    set_quiet(quiet)
-    set_json_errors(json_out)
-    try:
+    with command_errors(json_out=json_out, quiet=quiet):
         result = _run(_health_impl())
-    except KeyboardInterrupt:
-        raise typer.Exit(0)
-    except Exception as exc:
-        print_error(friendly_error(exc))
-
-    db_ok = result["database"] == "ok"
-    if quiet:
+        # Only the database decides the exit code; API and Redis are informational.
+        db_ok = result["database"] == "ok"
+        if quiet and not db_ok:
+            raise CliError(f"database: {_short(result['database'])}")
+        emit(json_out, result, lambda: _render(result))
         if not db_ok:
-            err_console.print(f"Error: database: {_short(result['database'])}")
-    elif json_out:
-        print_json(result)
-    else:
-        _render(result)
-
-    # Only the database decides the exit code; API and Redis are informational.
-    # (Raised outside the try above: typer.Exit is a RuntimeError subclass.)
-    if not db_ok:
-        raise typer.Exit(1)
+            raise typer.Exit(1)
 
 
 async def _probe_api() -> str:
@@ -178,18 +156,14 @@ def _status_cell(value: str) -> str:
 
 
 def _render(result: dict) -> None:
-    t = Table(show_header=False, box=None, padding=(0, 2))
-    t.add_column("key", style="bold")
-    t.add_column("value")
-
-    t.add_row("API", _status_cell(result["api"]))
-    t.add_row("Database", _status_cell(result["database"]))
-    t.add_row("Redis", _status_cell(result["redis"]))
-
     cprint()
     cprint("  [bold]System Health[/bold]")
     cprint()
-    cprint(t)
+    print_fields([
+        ("API", _status_cell(result["api"])),
+        ("Database", _status_cell(result["database"])),
+        ("Redis", _status_cell(result["redis"])),
+    ])
     cprint()
 
 
@@ -264,16 +238,14 @@ async def _stats_impl(json_out: bool) -> None:
             result[key] = (await cur.fetchone())[0]
 
     def render() -> None:
-        t = Table(show_header=False, box=None, padding=(0, 2))
-        t.add_column("label")
-        t.add_column("value", justify="right")
-        for key, label, highlight in _STATS_LAYOUT:
-            value = result[key]
-            t.add_row(label, Text(f"{value:,}", style=highlight if highlight and value else ""))
+        fields = [
+            (label, Text(f"{result[key]:,}", style=highlight if highlight and result[key] else ""))
+            for key, label, highlight in _STATS_LAYOUT
+        ]
         cprint()
         cprint("  [bold]System Statistics[/bold]")
         cprint()
-        cprint(t)
+        print_fields(fields, justify="right")
         cprint()
 
     emit(json_out, result, render)
@@ -349,23 +321,21 @@ async def _breakers_impl(json_out: bool) -> None:
                      "window_s": window_s, "configured": True, "never_tripped": state is None})
 
     def render() -> None:
-        t = Table(box=None, padding=(0, 2), header_style="bold")
-        for header in ("Provider", "State", "Failures", "Window"):
-            t.add_column(header)
+        records = []
         for r in rows:
             if not r["configured"]:
-                t.add_row(Text(r["provider"], style="cyan"), Text("– not configured", style="muted"),
-                          Text("–", style="muted"), Text("–", style="muted"))
+                records.append((Text(r["provider"], style="cyan"), Text("– not configured", style="muted"),
+                                Text("–", style="muted"), Text("–", style="muted")))
                 continue
             state_cell = status_text(r["state"])
             if r["never_tripped"]:
                 state_cell.append(" (never tripped)", style="muted")
-            t.add_row(Text(r["provider"], style="cyan"), state_cell,
-                      Text(str(r["failures"])), Text(f"{r['window_s']}s"))
+            records.append((Text(r["provider"], style="cyan"), state_cell,
+                            Text(str(r["failures"])), Text(f"{r['window_s']}s")))
         cprint()
         cprint("  [bold]Circuit Breakers[/bold]")
         cprint()
-        cprint(t)
+        print_records(("Provider", "State", "Failures", "Window"), records)
         cprint()
 
     emit(json_out, rows, render)
