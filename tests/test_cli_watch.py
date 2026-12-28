@@ -224,8 +224,12 @@ class TestNodeRows:
 
     @pytest.mark.parametrize("name, result, detail", [
         ("inspector", {"trace_inspector": {"drift_items": []}}, "no drift"),
-        ("inspector", {"trace_inspector": {"drift_items": [{}]}}, "1 drift item"),
-        ("inspector", {"trace_inspector": {"drift_items": [{}, {}]}}, "2 drift items"),
+        ("inspector", {"trace_inspector": {"drift_items": [{"drift_type": "NO_DRIFT"}] * 2}},
+         "no drift"),
+        ("inspector", {"trace_inspector": {"drift_items": [
+            {"drift_type": "NO_DRIFT"}, {"drift_type": "NEW_SCALAR"}]}}, "1 drift item"),
+        ("inspector", {"trace_inspector": {"drift_items": [
+            {"drift_type": "NEW_SCALAR"}, {"drift_type": "TYPE_CONFLICT"}]}}, "2 drift items"),
         ("semantic", {"trace_semantic": {"layer1_overrides": {"a": 1}, "rag_examples_count": 3}},
          "L1:1 RAG:3"),
         ("ddl", {"trace_ddl": [{"llm_generated": False}, {"llm_generated": True}]},

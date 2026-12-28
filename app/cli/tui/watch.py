@@ -149,7 +149,8 @@ def _detail(job: dict, name: str, status: str, attempt: int, passed: bool) -> st
         # A finished guard alone does not say yet which way it went.
         return "db ok" if passed or result else "—"
     if name == "inspector" and (report := trace("trace_inspector")) is not None:
-        count = len(report.get("drift_items") or [])
+        # The report has an item for every key of the payload, unchanged columns included.
+        count = sum(i.get("drift_type") != "NO_DRIFT" for i in report.get("drift_items") or [])
         return "no drift" if not count else f"{count} drift item{'s' if count > 1 else ''}"
     if name == "semantic" and (context := trace("trace_semantic")) is not None:
         return (
