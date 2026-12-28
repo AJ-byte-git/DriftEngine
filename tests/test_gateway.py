@@ -693,7 +693,7 @@ class TestDDLDedupInGraph:
         )
         monkeypatch.setattr(ddl_node_mod, "generate_rule_based_ddl", lambda t, i, o: bad)
         final = await _run_graph(table, {"note": "x"})
-        assert final["terminal_status"] == "PENDING_REVIEW"   # allowlist failure; DDL never ran
+        assert final["terminal_status"] == "DLQ"   # allowlist failure; DDL never ran
         assert await _ddl_keys() == []
 
     async def test_no_key_when_the_run_ends_in_dlq_before_any_ddl(self, table, monkeypatch):

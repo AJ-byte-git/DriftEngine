@@ -401,14 +401,14 @@ def _proposal(table: str, ddl: str, column: str = "ratio", *, llm: bool) -> DDLP
         requires_human_review=False, column_name=column, target_table=table)
 
 
-async def test_cached_narrowing_is_held_for_review(table, client, monkeypatch, no_heal):
+async def test_cached_narrowing_is_dead_lettered(table, client, monkeypatch, no_heal):
     await _ratio(table)
     cached = _proposal(table, f"ALTER TABLE {table} ALTER COLUMN ratio TYPE bigint", llm=True)
     monkeypatch.setattr(ddl_node_mod, "ddl_dedup", AsyncMock(return_value=[cached]))
     monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(
         side_effect=AssertionError("the cache was not used")))
     body = await _send(client, table, {"ratio": "n/a"})
-    assert body["terminal_status"] == "PENDING_REVIEW", body["terminal_reason"]
+    assert body["terminal_status"] == "DLQ", body["terminal_reason"]
     await _assert_untouched(table)
 
 

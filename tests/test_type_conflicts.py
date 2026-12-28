@@ -333,16 +333,17 @@ class TestRefusedProposal:
 
 class TestUnchangedPaths:
 
-    async def test_other_drift_that_fails_validation_still_waits_without_a_dlq_row(
+    async def test_other_drift_that_fails_validation_is_dead_lettered(
         self, orders, client, no_heal, monkeypatch,
     ):
         monkeypatch.setattr(ddl_node_mod, "generate_nested_ddl", AsyncMock(
             return_value=f"DROP TABLE {orders}"))
         body = await _send(client, orders, {"meta": {"a": 1}})
-        assert body["terminal_status"] == "PENDING_REVIEW"
+        assert body["terminal_status"] == "DLQ"
         assert body["terminal_reason"].startswith("Validation failed (ALLOWLIST): ")
         assert await _types(orders) == ORDERS
-        assert (await _log(orders), await _dlq(orders)) == ([], [])
+        assert await _log(orders) == []
+        assert [r[0] for r in await _dlq(orders)] == ["VALIDATION_REJECTED"]
 
     async def test_llm_unavailable(self, orders, client, no_heal, monkeypatch):
         monkeypatch.setattr(ddl_node_mod, "generate_conflict_ddl", AsyncMock(

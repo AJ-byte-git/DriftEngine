@@ -135,7 +135,7 @@ async def table(live_primary, fake_embeddings, workers, monkeypatch):
 @pytest.fixture
 async def client():
     transport = httpx.ASGITransport(app=main.app, raise_app_exceptions=False)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
         yield c
 
 
@@ -495,7 +495,7 @@ class TestIdempotency:
         assert guard.await_count == 4
 
     async def test_other_terminal_statuses_are_stored(self, table, client, spy, monkeypatch):
-        """DLQ / PENDING_REVIEW are final outcomes of this payload: replayed, not re-run."""
+        """DLQ is a final outcome of this payload: replayed, not re-run."""
         from app.graph.nodes import ddl_node as ddl_node_mod  # noqa: PLC0415
         from app.agent.rule_engine import DDLProposal  # noqa: PLC0415
         bad = DDLProposal(
@@ -506,7 +506,7 @@ class TestIdempotency:
         monkeypatch.setattr(ddl_node_mod, "generate_rule_based_ddl", lambda t, i, o: bad)
         h = {"X-Idempotency-Key": "k-pr"}
         first = await client.post("/ingest/sync", json=_body(table), headers=h)
-        assert first.json()["terminal_status"] == "PENDING_REVIEW"
+        assert first.json()["terminal_status"] == "DLQ"
         second = await client.post("/ingest/sync", json=_body(table), headers=h)
         assert second.headers["Idempotent-Replayed"] == "true"
         assert second.json() == first.json()

@@ -49,7 +49,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import psycopg
 from redis.exceptions import RedisError, ResponseError
@@ -625,17 +625,22 @@ class GraphWorker:
     ) -> None:
         """Record a terminal outcome, then ACK."""
         completed_at = utcnow()
-        await self._retry(
-            lambda: self._store_result(job, status, result, started_at, completed_at),
-            f"result of job {job.job_id}", tries=5,
-        )
+
+        def store():
+            return self._store_result(job, status, result, started_at, completed_at)
+
+        what = f"result of job {job.job_id}"
+        stored = await self._retry(store, what, tries=5)
         logger.info("%s: job %s %s terminal_status=%s table=%s", self.name, job.job_id, status,
                     result["terminal_status"], job.target_table)
         tracing.set_current(
             {"job.status": status, "job.terminal_status": result["terminal_status"]})
         metrics.record_latency(job.source_id, result["terminal_status"] or status,
                                (completed_at - job.enqueued_at).total_seconds())
-        await self._write_row_and_ack(job, status, result, started_at, completed_at, self.name)
+        await self._write_row_and_ack(
+            job, status, result, started_at, completed_at, self.name,
+            may_ack=None if stored else lambda: self._retry(store, what, tries=1),
+        )
 
     async def _store_result(
         self, job: Job, status: str, result: dict,
@@ -661,11 +666,14 @@ class GraphWorker:
     async def _write_row_and_ack(
         self, job: Job, status: str, result: dict,
         started_at: datetime | None, completed_at: datetime, worker_id: str,
+        may_ack: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         """Write the table row, then ACK.
 
         If the database is unreachable the entry is left pending: it is reclaimed
-        later, found to be terminal, and only this step is repeated.
+        later, found to be terminal, and only this step is repeated.  The same if
+        *may_ack* says False: Redis has no result, and would show the job as RUNNING
+        for good once nothing is pending any more.
         """
         if started_at is None:
             raw = await get_redis().hget(job_key(job.job_id, "meta"), "started_at")
@@ -686,6 +694,8 @@ class GraphWorker:
         except psycopg.Error:
             # The statement itself was rejected; repeating it cannot help.
             logger.exception("%s: ingestion_jobs row of %s rejected", self.name, job.job_id)
+        if may_ack is not None and not await may_ack():
+            return
         await self._ack(job.entry_id)
 
     async def _settle_if_terminal(self, job: Job) -> bool:

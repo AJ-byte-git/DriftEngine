@@ -11,9 +11,9 @@ Three-stage gate — short-circuits on first failure:
   2. Allowlist     (allowlist.py): a permitted statement, for this table and column
   3. Schema diff   (schema_diff.py) — skipped for INSERT rewrites from HealingAgent
 
-A failed proposal is neither run nor recorded.  One for a TYPE_CONFLICT
-(requires_human_review) also dead-letters the payload: terminal_status DLQ, failure_reason
-TYPE_CONFLICT.  Any other ends in PENDING_REVIEW.
+A failed proposal is neither run nor recorded, so there is nothing to review: the payload
+is dead-lettered.  terminal_status DLQ, failure_reason TYPE_CONFLICT for the proposal of a
+TYPE_CONFLICT (requires_human_review), else VALIDATION_REJECTED.
 
 Rules:
 - ValidationAgent has no knowledge of LLM or schema_migration_log.  It reaches the DLQ only
@@ -48,21 +48,17 @@ async def _refused(
         proposal.target_table, proposal.column_name, result.failure_reason,
     )
     state = {**state, "validation_result": result}
-    if not proposal.requires_human_review:
-        return {
-            **state,
-            "terminal_status": "PENDING_REVIEW",
-            "terminal_reason": (
-                f"Validation failed ({result.failure_stage}): {result.failure_reason}"
-            ),
-        }
-    reason = state["drift_report"].conflict_reason("The proposed change failed validation")
+    failure_reason = "VALIDATION_REJECTED"
+    reason = f"Validation failed ({result.failure_stage}): {result.failure_reason}"
+    if proposal.requires_human_review:
+        failure_reason = "TYPE_CONFLICT"
+        conflict = state["drift_report"].conflict_reason("The proposed change failed validation")
+        reason = (f"{conflict} Validation failed ({result.failure_stage}) for "
+                  f"{proposal.column_name}: {result.failure_reason}")
     return {
         **state,
         **await dead_letter(
-            state["target_table"], state["payload"], "TYPE_CONFLICT",
-            f"{reason} Validation failed ({result.failure_stage}) for "
-            f"{proposal.column_name}: {result.failure_reason}",
+            state["target_table"], state["payload"], failure_reason, reason,
             state.get("job_id"),
         ),
     }

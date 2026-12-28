@@ -11,7 +11,7 @@ Rules (from AGENT.md ## LLM Integration Rules):
     2. On 429 or timeout → wait 2s → retry once on Groq
     3. On second Groq failure → Gemini Flash
     4. On Gemini failure → raise LLMUnavailableError
-- Strip ```sql and ``` fences before returning.
+- Strip ```sql and ``` fences, and backticks around the answer, before returning.
 - Empty output after stripping → raise LLMEmptyResponseError.
 - Never return LLM output directly to a DB operation — always through ValidationAgent.
 - Token limits: max input 2048, max output 512.
@@ -100,10 +100,8 @@ _FENCE_RE = re.compile(r"```(?:sql)?\s*", re.IGNORECASE)
 
 
 def _strip_fences(text: str) -> str:
-    """Remove markdown code fences and surrounding whitespace."""
-    cleaned = _FENCE_RE.sub("", text)
-    cleaned = cleaned.replace("```", "").strip()
-    return cleaned
+    """Remove markdown code fences, backticks around the answer, and whitespace."""
+    return _FENCE_RE.sub("", text).strip("` \t\r\n")
 
 
 # ── Token budget helpers ──────────────────────────────────────────────────────

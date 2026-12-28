@@ -22,6 +22,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 from psycopg.rows import dict_row
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app import cache
 from app.cache import get_redis
@@ -167,6 +168,12 @@ async def _until(predicate, timeout: float = 5.0):
             return value
         assert time.monotonic() < deadline, "condition not reached in time"
         await asyncio.sleep(0.02)
+
+
+def _no_backoff(real_sleep):
+    async def sleep(seconds, *args):
+        await real_sleep(0 if seconds >= 0.2 else seconds, *args)
+    return sleep
 
 
 class _running:
@@ -569,6 +576,31 @@ class TestReclaim:
         assert job["result"]["trace_memory"] == {"memory_written": False}
         assert await _count(table) == 1
         assert await _is_acked(table)
+
+    @pytest.mark.parametrize("back_before_the_ack", [True, False])
+    async def test_result_that_redis_did_not_take_is_not_lost(
+        self, table, fake_graph, fast, monkeypatch, back_before_the_ack,
+    ):
+        """An ACK without a result would show the job as RUNNING until its keys expire."""
+        real, calls = GraphWorker._store_result, []
+
+        async def failing(self, *args):
+            calls.append(1)
+            if len(calls) <= (5 if back_before_the_ack else 6):
+                raise RedisConnectionError("down")
+            await real(self, *args)
+
+        monkeypatch.setattr(GraphWorker, "_store_result", failing)
+        monkeypatch.setattr(graph_worker.asyncio, "sleep", _no_backoff(asyncio.sleep))
+        job_id = await _enqueue(table)
+        await _worker(table).step()
+        assert (await _row(job_id))["status"] == "SUCCESS"
+        assert await _is_acked(table) is back_before_the_ack
+        if not back_before_the_ack:
+            time.sleep(0.45)
+            await _worker(table).step()
+        assert (await get_job(job_id))["status"] == "SUCCESS"
+        assert await _is_acked(table) and len(fake_graph.runs) == 1
 
     async def test_crashed_after_three_reclaims(self, table, fake_graph, fast, monkeypatch):
         monkeypatch.setattr(settings, "job_reclaim_idle_s", 0.05)

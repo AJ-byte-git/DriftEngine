@@ -1110,3 +1110,18 @@ def psycopg_pool_check():
     import psycopg_pool  # noqa: PLC0415
 
     return psycopg_pool.AsyncConnectionPool.check_connection
+
+
+@pytest.mark.parametrize("answer", [
+    "ALTER TABLE t ADD COLUMN a JSONB",
+    "```sql\nALTER TABLE t ADD COLUMN a JSONB\n```",
+    "`ALTER TABLE t ADD COLUMN a JSONB`",
+    "ALTER TABLE t ADD COLUMN a JSONB`\n",
+    " ``ALTER TABLE t ADD COLUMN a JSONB`` ",
+])
+def test_llm_answer_is_stripped_of_backticks(answer):
+    assert llm_agent._strip_fences(answer) == "ALTER TABLE t ADD COLUMN a JSONB"
+
+
+def test_an_answer_of_backticks_only_is_empty():
+    assert llm_agent._strip_fences("``` `` `") == ""
