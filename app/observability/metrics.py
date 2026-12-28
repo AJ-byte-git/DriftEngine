@@ -11,6 +11,11 @@ Labels whose values come from clients (``source_id``, ``table``) take at most
 ``metrics_max_label_values`` distinct values per metric; later ones are counted as
 ``other``.
 
+The slots go to whichever values arrive first and are freed only by a restart, so a
+client sending junk ``X-Source-ID`` values or table names can push real ones into
+``other``.  Accepted for a local deployment: totals stay right and memory stays
+bounded, only the per-source and per-table breakdown is lost.
+
 No function here raises.
 """
 
