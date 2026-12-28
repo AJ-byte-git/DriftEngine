@@ -282,6 +282,14 @@ _SYSTEM_TABLE_DDLS = [
     CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_table_status
         ON ingestion_jobs (target_table, status)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS ingestion_job_writes (
+        job_id     TEXT        PRIMARY KEY,
+        outcome    TEXT        NOT NULL,
+        detail     TEXT        NOT NULL,
+        written_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
 ]
 
 

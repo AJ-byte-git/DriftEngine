@@ -29,6 +29,7 @@ SYSTEM_TABLES = frozenset({
     "vector_semantic_graph",
     "analysis_sessions",
     "ingestion_jobs",
+    "ingestion_job_writes",
 })
 
 # ── DDL strings ───────────────────────────────────────────────────────────────
@@ -186,6 +187,17 @@ CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_table_status
     ON ingestion_jobs (target_table, status);
 """
 
+# ── 8. Job Writes (at most one stored payload per job, app/db/job_writes.py) ─
+# outcome: SUCCESS (detail: the row id) | DLQ (detail: the failure_reason)
+_CREATE_INGESTION_JOB_WRITES_TABLE = """
+CREATE TABLE IF NOT EXISTS ingestion_job_writes (
+    job_id     TEXT        PRIMARY KEY,
+    outcome    TEXT        NOT NULL,
+    detail     TEXT        NOT NULL,
+    written_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
 # ── Ordered bootstrap sequence ────────────────────────────────────────────────
 # Executed in order; every statement is idempotent (IF NOT EXISTS).
 _BOOTSTRAP_STEPS: list[tuple[str, str]] = [
@@ -203,6 +215,7 @@ _BOOTSTRAP_STEPS: list[tuple[str, str]] = [
     ("create ingestion_jobs",             _CREATE_INGESTION_JOBS_TABLE),
     ("create ingestion_jobs status index",_CREATE_INGESTION_JOBS_STATUS_INDEX),
     ("create ingestion_jobs table index", _CREATE_INGESTION_JOBS_TABLE_INDEX),
+    ("create ingestion_job_writes",       _CREATE_INGESTION_JOB_WRITES_TABLE),
 ]
 
 

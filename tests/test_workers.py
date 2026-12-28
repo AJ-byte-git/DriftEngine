@@ -27,6 +27,7 @@ from app import cache
 from app.cache import get_redis
 from app.config import settings
 from app.db import connection as db_connection
+from app.db import job_writes
 from app.gateway.backpressure import get_queue_depth, get_queue_stats
 from app.graph.nodes import connectivity_guard_node as guard_node_mod
 from app.graph.nodes import memory_node as memory_node_mod
@@ -136,6 +137,12 @@ async def _query(sql: str, *params) -> list[dict]:
         _PLAIN_DSN, autocommit=True, row_factory=dict_row
     ) as conn:
         return await (await conn.execute(sql, params)).fetchall()
+
+
+async def _execute(*statements: str) -> None:
+    async with await psycopg.AsyncConnection.connect(_PLAIN_DSN, autocommit=True) as conn:
+        for statement in statements:
+            await conn.execute(statement)
 
 
 async def _row(job_id: str) -> dict | None:
@@ -579,6 +586,126 @@ class TestReclaim:
         assert (job["status"], job["terminal_status"]) == ("CRASHED", None)
         assert "died 4 times" in job["terminal_reason"]
         assert (await _row(job_id))["status"] == "CRASHED" and await _is_acked(table)
+
+
+# Runs one job in a process of its own and SIGKILLs that process when the checkpoint
+# is about to be saved: the graph's write has committed, nothing else is recorded.
+_KILLED_WORKER = """
+import asyncio, os, signal, sys
+from unittest.mock import AsyncMock
+from app.config import settings
+settings.postgres_dsn, settings.redis_url = sys.argv[2], sys.argv[3]
+settings.replica_postgres_dsn = None
+from app.db.connection import init_pool
+from app.semantic import embeddings
+from app.workers.graph_worker import GraphWorker
+
+embeddings._embed_gemini = AsyncMock(return_value=[0.1] * 768)
+
+async def die(self, job, state):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+GraphWorker._checkpoint = die
+
+async def main():
+    await init_pool()
+    await GraphWorker(int(sys.argv[1]), "killed").step()
+
+asyncio.run(main())
+"""
+
+
+class TestAtMostOnce:
+    """The worker dies between the commit of the row (or DLQ row) and the checkpoint."""
+
+    async def _run_and_kill(self, table: str) -> None:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", _KILLED_WORKER,
+            str(assign_worker(table)), _PLAIN_DSN, settings.redis_url,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        _, stderr = await asyncio.wait_for(proc.communicate(), 60)
+        assert proc.returncode == -9, stderr.decode()[-2000:]
+
+    async def _dlq_rows(self, table: str) -> int:
+        return len(await _query(
+            "SELECT 1 FROM dlq_ingestion_failures WHERE target_table = %s", table))
+
+    async def test_row_is_inserted_once(self, table, fast):
+        job_id = await _enqueue(table)
+        await self._run_and_kill(table)
+        assert await _count(table) == 1
+        assert await get_redis().get(f"job:{job_id}:checkpoint") is None
+        assert (await _row(job_id))["status"] == "RUNNING"
+
+        await asyncio.sleep(0.45)
+        await _worker(table).step()
+        assert await _count(table) == 1
+        job = await get_job(job_id)
+        assert (job["status"], job["terminal_status"]) == ("SUCCESS", "SUCCESS")
+        assert "Inserted row id=1" in job["terminal_reason"]
+        assert (await _row(job_id))["status"] == "SUCCESS" and await _is_acked(table)
+
+    async def test_dead_letter_is_written_once(self, table, fast):
+        await _execute(
+            f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, code TEXT UNIQUE)",
+            f"INSERT INTO {table} (code) VALUES ('taken')")
+        job_id = await _enqueue(table, {"code": "taken"})
+        await self._run_and_kill(table)
+        assert await self._dlq_rows(table) == 1
+
+        await asyncio.sleep(0.45)
+        await _worker(table).step()
+        assert await self._dlq_rows(table) == 1 and await _count(table) == 1
+        job = await get_job(job_id)
+        assert (job["status"], job["terminal_status"]) == ("FAILED", "DLQ")
+        assert "CONSTRAINT_VIOLATION" in job["terminal_reason"]
+        assert await _is_acked(table)
+
+    async def test_without_the_marker_the_row_would_be_doubled(self, table, fast):
+        """Control: the kill really hits the window that the marker closes."""
+        job_id = await _enqueue(table)
+        await self._run_and_kill(table)
+        await _execute(f"DELETE FROM ingestion_job_writes WHERE job_id = '{job_id}'")
+        await asyncio.sleep(0.45)
+        await _worker(table).step()
+        assert await _count(table) == 2
+
+    async def test_a_run_the_lookup_missed_cannot_commit(self, table, fast, monkeypatch):
+        """As if two processes ran the job at once: the second write rolls back."""
+        job_id = await _enqueue(table)
+        await self._run_and_kill(table)
+        real, calls = job_writes.fetch, []
+
+        async def fetch(wanted):
+            calls.append(wanted)
+            return None if len(calls) == 1 else await real(wanted)
+
+        monkeypatch.setattr(job_writes, "fetch", fetch)
+        await asyncio.sleep(0.45)
+        await _worker(table).step()
+        assert await _count(table) == 1
+        assert (await get_job(job_id))["terminal_status"] == "SUCCESS"
+
+    async def test_marker_outranks_the_reclaim_limit(self, table, fast, monkeypatch):
+        monkeypatch.setattr(settings, "job_max_reclaims", 0)
+        job_id = await _enqueue(table)
+        await self._run_and_kill(table)
+        await asyncio.sleep(0.45)
+        await _worker(table).step()
+        assert (await get_job(job_id))["status"] == "SUCCESS" and await _count(table) == 1
+
+    async def test_lookup_without_a_database_retries_later(self, table, fast, monkeypatch):
+        job_id = await _enqueue(table)
+        await self._run_and_kill(table)
+        with monkeypatch.context() as patched:
+            patched.setattr(job_writes, "fetch",
+                            AsyncMock(side_effect=psycopg.OperationalError("down")))
+            await asyncio.sleep(0.45)
+            await _worker(table).step()
+        assert (await get_job(job_id))["status"] == "PENDING"
+        await asyncio.sleep(0.35)
+        await _worker(table).step()
+        assert (await get_job(job_id))["status"] == "SUCCESS" and await _count(table) == 1
 
 
 async def _started(graph: FakeGraph) -> bool:

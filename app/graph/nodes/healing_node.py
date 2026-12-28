@@ -44,6 +44,7 @@ async def healing_node(state: GraphState) -> GraphState:
     payload = state["payload"]
     target_table = state["target_table"]
     heal_attempts: int = state.get("heal_attempts", 0)
+    job_id = state.get("job_id")
 
     if execution_error is None:
         logger.warning("healing_node: no execution_error in state — nothing to heal")
@@ -81,6 +82,7 @@ async def healing_node(state: GraphState) -> GraphState:
                 heal_attempts=heal_attempts,
                 rag_context_used=[],
                 conn=conn,
+                job_id=job_id,
             )
             return {**state, **_clean_result(result)}
 
@@ -91,12 +93,13 @@ async def healing_node(state: GraphState) -> GraphState:
             execution_error=execution_error,
             heal_attempts=heal_attempts,
             conn=conn,
+            job_id=job_id,
         )
 
         # ── Handle pending DLQ write (from _maybe_dlq on validation failure) ──
         pending_dlq = result.pop("_pending_dlq", None)
         if pending_dlq is not None:
-            written = await write_dlq(conn=conn, **pending_dlq)
+            written = await write_dlq(conn=conn, job_id=job_id, **pending_dlq)
             result["terminal_reason"] = dlq_terminal_reason(
                 result.get("terminal_reason") or "", written
             )

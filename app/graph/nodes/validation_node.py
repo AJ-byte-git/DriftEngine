@@ -18,7 +18,8 @@ TYPE_CONFLICT.  Any other ends in PENDING_REVIEW.
 Rules:
 - ValidationAgent has no knowledge of LLM or schema_migration_log.  It reaches the DLQ only
   through app.healing.loop.dead_letter.
-- Returns ValidationResult — never raises exceptions out of this node.
+- Returns ValidationResult.  The only exception out of this node is
+  JobAlreadyWrittenError, for a job whose payload an earlier run has stored.
 - Schema diff skipped when all proposals contain INSERT statements
   (i.e. HealingAgent rewrite path).
 - One ValidationResult covers ALL proposals in ddl_proposal list;
@@ -41,7 +42,7 @@ logger = logging.getLogger(__name__)
 async def _refused(
     state: GraphState, proposal: DDLProposal, result: ValidationResult
 ) -> GraphState:
-    """The terminal state for a *proposal* that failed validation.  Never raises."""
+    """The terminal state for a *proposal* that failed validation."""
     logger.info(
         "validation_node: %s failed for %s.%s — %s", result.failure_stage,
         proposal.target_table, proposal.column_name, result.failure_reason,
@@ -62,6 +63,7 @@ async def _refused(
             state["target_table"], state["payload"], "TYPE_CONFLICT",
             f"{reason} Validation failed ({result.failure_stage}) for "
             f"{proposal.column_name}: {result.failure_reason}",
+            state.get("job_id"),
         ),
     }
 

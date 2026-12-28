@@ -38,7 +38,9 @@ Rules:
     connection is nevertheless already in a failed transaction, writes on a
     fresh pool connection.  If the write still fails: CRITICAL log (table,
     reason, payload hash) and terminal_reason starts with "DLQ_WRITE_FAILED:".
-    write_dlq never raises into the graph and is never retried (decision 25).
+    write_dlq is never retried (decision 25) and raises only JobAlreadyWrittenError.
+  - A job stores its payload once: the DLQ row or the healed row is committed together
+    with the job's marker (app/db/job_writes.py).
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ from psycopg import AsyncConnection
 from psycopg.pq import TransactionStatus
 
 from app.config import settings
+from app.db import job_writes
 from app.db.connection import get_connection
 from app.execution.insert_builder import InsertStatement, bind_value, build_insert
 from app.execution.query_runner import InsertExecutionError
@@ -108,6 +111,7 @@ async def write_dlq(
     last_attempted_sql: str | None,
     rag_context_used: list[dict],
     conn: AsyncConnection,
+    job_id: str | None = None,
 ) -> bool:
     """Write a failed record to dlq_ingestion_failures.
 
@@ -127,11 +131,17 @@ async def write_dlq(
         last_attempted_sql: Last INSERT SQL tried.
         rag_context_used:  RAG examples retrieved during healing.
         conn:              Open psycopg3 AsyncConnection.
+        job_id:            Job the payload came with; marked as written together
+                           with the row (app/db/job_writes.py).
 
     Returns:
         True if the row was written.  False if it could not be (CRITICAL is
         logged); callers then mark terminal_reason via dlq_terminal_reason().
-        Never raises, and is never retried (a write — decision 25).
+        Is never retried (a write — decision 25).
+
+    Raises:
+        JobAlreadyWrittenError: an earlier run of the job stored the payload; no
+        row is written.  Nothing else is ever raised.
 
     Connection handling (H1): the INSERT runs in a savepoint, so a failure
     here cannot poison the caller's transaction.  If *conn* is already in a
@@ -157,15 +167,19 @@ async def write_dlq(
             )
             async with get_connection() as fresh:
                 await fresh.execute(_DLQ_INSERT_SQL, params)
+                await job_writes.record(job_id, "DLQ", failure_reason, fresh)
         else:
             async with conn.transaction():
                 await conn.execute(_DLQ_INSERT_SQL, params)
+                await job_writes.record(job_id, "DLQ", failure_reason, conn)
         logger.info(
             "write_dlq: wrote DLQ record for table=%s reason=%s retries=%d",
             target_table, failure_reason, retry_count,
         )
         metrics.record_dlq(target_table, failure_reason)
         return True
+    except job_writes.JobAlreadyWrittenError:
+        raise
     except Exception as exc:  # noqa: BLE001 — must never raise into the graph
         # Never log payload values (nor the driver message, which can echo them):
         # table, reason, a payload hash, and the error class / SQLSTATE only.
@@ -180,14 +194,15 @@ async def write_dlq(
 
 
 async def dead_letter(
-    target_table: str, payload: dict, failure_reason: str, terminal_reason: str
+    target_table: str, payload: dict, failure_reason: str, terminal_reason: str,
+    job_id: str | None = None,
 ) -> dict:
     """Dead-letter a payload whose INSERT was never tried; return the terminal state fields.
 
     One dlq_ingestion_failures row on a fresh pool connection (clean transaction).  If it
     cannot be written — write_dlq returns False, or no connection is available — a CRITICAL
     is logged and terminal_reason is prefixed ``DLQ_WRITE_FAILED:``; terminal_status stays
-    DLQ.  Never raises.
+    DLQ.  Raises only JobAlreadyWrittenError (see write_dlq).
     """
     written = False
     attempted = False               # write_dlq counts its own failures
@@ -204,7 +219,10 @@ async def dead_letter(
                 last_attempted_sql=None,
                 rag_context_used=[],
                 conn=conn,
+                job_id=job_id,
             )
+    except job_writes.JobAlreadyWrittenError:
+        raise
     except Exception as exc:  # noqa: BLE001 — the DLQ outcome must still be returned
         logger.critical(
             "dead_letter: could not record DLQ row for %s — no connection (%s)",
@@ -298,6 +316,7 @@ async def run_healing_loop(
     execution_error: InsertExecutionError,
     heal_attempts: int,
     conn: AsyncConnection,
+    job_id: str | None = None,
 ) -> dict:
     """Run one healing attempt and return updated state fields.
 
@@ -371,6 +390,7 @@ async def run_healing_loop(
                 last_attempted_sql=failed_sql,
                 rag_context_used=rag_dicts,
                 conn=conn,
+                job_id=job_id,
             )
             return {
                 "heal_attempts": heal_attempts,
@@ -426,7 +446,7 @@ async def run_healing_loop(
     stmt = await _rebuild_statement_from_sql(rewritten_sql, target_table, payload, conn)
 
     try:
-        inserted_id = await execute_verified_insert(stmt, target_table, payload, conn)
+        inserted_id = await execute_verified_insert(stmt, target_table, payload, conn, job_id)
         logger.info(
             "run_healing_loop: healing succeeded on attempt %d — id=%s",
             heal_attempts + 1, inserted_id,
@@ -456,6 +476,7 @@ async def run_healing_loop(
             last_attempted_sql=rewritten_sql,
             rag_context_used=rag_dicts,
             conn=conn,
+            job_id=job_id,
         )
         return {
             "heal_attempts": heal_attempts,
@@ -543,6 +564,7 @@ async def bypass_to_dlq(
     heal_attempts: int,
     rag_context_used: list[dict],
     conn: AsyncConnection,
+    job_id: str | None = None,
 ) -> dict:
     """Write directly to DLQ without attempting healing.
 
@@ -562,6 +584,7 @@ async def bypass_to_dlq(
         last_attempted_sql=last_sql,
         rag_context_used=rag_context_used,
         conn=conn,
+        job_id=job_id,
     )
 
     reason = f"DLQ bypass: {failure_reason}"

@@ -27,16 +27,19 @@ trimming could drop a job nobody has processed.
 What a reclaimed job does
     already terminal (Redis or the table)   only the missing bookkeeping, no second run
     checkpoint saved                        finished from the checkpoint, no second run
-    neither                                 runs again, up to ``job_max_reclaims`` times,
+    payload stored, no checkpoint           finished from the marker, no second run
+    none of these                           runs again, up to ``job_max_reclaims`` times,
                                             then CRASHED
 
-Remaining duplicate-write window
-    The row INSERT commits inside the graph; the checkpoint is written right after,
-    before memory_node starts.  If the process dies between those two (one Redis
-    round trip), or Redis is unreachable at that moment and the process then dies
-    before recording the job anywhere, the reclaimed job inserts the row a second time.
-    The same holds for a DLQ row.  DDL is not affected: a second run sees NO_DRIFT.
-    Closing the window needs the job_id written in the same transaction as the INSERT.
+At most one stored payload per job
+    The row (or DLQ row) commits inside the graph; the checkpoint is written right after,
+    before memory_node starts.  If the process dies between those two, only the marker
+    tells what happened: ingestion_job_writes gets the job_id in the same transaction as
+    the row (app/db/job_writes.py).  The marker holds the outcome but not the trace, so
+    the result of such a job has empty trace_* fields, and no memory record is written.
+    Two processes that run the same job at once are covered too: the marker's primary key
+    lets one of them commit, and the other takes over its outcome.
+    DDL is not affected: a second run sees NO_DRIFT.
 """
 
 from __future__ import annotations
@@ -53,7 +56,7 @@ from redis.exceptions import RedisError, ResponseError
 
 from app.cache import get_redis
 from app.config import settings
-from app.db import ingestion_jobs
+from app.db import ingestion_jobs, job_writes
 from app.db.ingestion_jobs import TERMINAL_STATUSES, pg_safe
 from app.graph.supervisor import compiled
 from app.graph.trace import build_result
@@ -457,7 +460,22 @@ class GraphWorker:
             await self._finish(job, _JOB_STATUS[result["terminal_status"]], result, None)
             return
 
-        if job.deliveries - 1 > settings.job_max_reclaims:
+        # A first delivery has not run before; the marker's primary key covers the rest.
+        exhausted = job.deliveries - 1 > settings.job_max_reclaims
+        if job.deliveries > 1 or job.attempt > 1:
+            try:
+                if await self._settle_if_written(job):
+                    return
+            except _DB_CONNECTION_ERRORS as exc:
+                if not exhausted:
+                    reason = ("DB_UNAVAILABLE: could not check whether an earlier run stored "
+                              f"the payload ({type(exc).__name__})")
+                    await self._db_unavailable(
+                        job, self._bare_result(job, "DB_UNAVAILABLE", reason), utcnow(),
+                        row_claimed=False)
+                    return
+
+        if exhausted:
             reason = (f"CRASHED: the worker died {job.deliveries - 1} times while running "
                       "this job; check the target table before sending it again")
             await self._finish(job, "CRASHED", self._bare_result(job, None, reason), None)
@@ -486,6 +504,13 @@ class GraphWorker:
         except LeaseLost:
             raise                          # not finished and not ACKed: the new owner reclaims it
         except Exception as exc:  # noqa: BLE001 — a graph bug must not take the worker down
+            # Also JobAlreadyWrittenError, and a connection lost during the COMMIT.
+            try:
+                if await self._settle_if_written(job, started_at):
+                    return
+            except psycopg.Error as lookup:
+                logger.warning("%s: cannot tell whether job %s stored its payload (%s)",
+                               self.name, job.job_id, type(lookup).__name__)
             logger.exception("%s: graph raised for job %s", self.name, job.job_id)
             reason = f"CRASHED: unhandled graph error: {type(exc).__name__}: {exc}"
             await self._finish(job, "CRASHED", self._bare_result(job, None, reason), started_at)
@@ -497,6 +522,21 @@ class GraphWorker:
             return
         await self._finish(
             job, _JOB_STATUS.get(result["terminal_status"], "FAILED"), result, started_at)
+
+    async def _settle_if_written(self, job: Job, started_at: datetime | None = None) -> bool:
+        """An earlier run stored the payload but no outcome: finish with that outcome."""
+        written = await asyncio.wait_for(
+            job_writes.fetch(job.job_id), settings.guard_timeout_s + 3.0)
+        if written is None:
+            return False
+        outcome, detail = written["outcome"], written["detail"]
+        reason = (f"Inserted row id={detail}" if outcome == "SUCCESS"
+                  else f"Dead-lettered: {detail}")
+        reason += " (recorded by a run that was interrupted before it could report)"
+        logger.warning("%s: job %s had already stored its payload", self.name, job.job_id)
+        await self._finish(
+            job, _JOB_STATUS[outcome], self._bare_result(job, outcome, reason), started_at)
+        return True
 
     async def _run_graph(self, job: Job) -> dict:
         """Run the graph as a child task, so that losing the lease can cancel it."""
