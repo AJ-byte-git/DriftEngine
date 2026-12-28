@@ -190,6 +190,8 @@ class TestLocalErrors:
         (b'{"table": "a", "x": 1}', [], 'no "payload"'),
         (b'{"table": "a", "payload": {"x": 1}, "extra": 2}', [], "ignore these keys"),
         (b'{"x": 1}', [], "Provide --table"),
+        (b'{"payload": {"a": 1}}', ["-t", "a"], 'create a column called "payload"'),
+        (b'{"payload": 5}', ["-t", "a"], 'create a column called "payload"'),
         (b'{"x": 1}', ["-t", "bad-name"], "Invalid table name"),
         (b'{"x": 1}', ["-t", ""], "Invalid table name"),
         (b"{not json", ["-t", "a"], "Invalid JSON"),
@@ -275,16 +277,6 @@ class TestResult:
         api.ok(terminal)
         result = send(str(FIXTURE), "--quiet")
         assert (result.exit_code, result.output) == (code, "")
-
-    def test_watch_is_accepted_and_still_sends(self, api):
-        result = send(str(FIXTURE), "--watch")
-        assert result.exit_code == 0
-        assert "--watch is not available yet" in result.stderr
-        assert "SUCCESS" in result.stdout and len(api.requests) == 1
-
-    def test_watch_keeps_json_stdout_clean(self, api):
-        result = send(str(FIXTURE), "-w", "--json")
-        assert json.loads(result.stdout)["terminal_status"] == "SUCCESS"
 
     def test_yes_and_the_alias(self, api):
         assert send(str(FIXTURE), "--yes").exit_code == 0

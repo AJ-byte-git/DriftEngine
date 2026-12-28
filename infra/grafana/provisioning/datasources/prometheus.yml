@@ -1,5 +1,5 @@
 # Provisions the Prometheus datasource at Grafana startup.
-# Dashboards are added in extended-architecture Phase 7 (session B7).
+# The dashboard that uses it is in ../dashboards/json/driftengine.json.
 apiVersion: 1
 
 datasources:

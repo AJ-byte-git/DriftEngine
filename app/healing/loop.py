@@ -56,6 +56,7 @@ from app.execution.insert_builder import InsertStatement, bind_value, build_inse
 from app.execution.query_runner import InsertExecutionError
 from app.execution.verified_insert import ValueNotKeptError, execute_verified_insert
 from app.inspector.catalog import get_columns
+from app.observability import metrics
 from app.semantic.embeddings import EmbeddingUnavailableError, embed
 from app.semantic.vector_store import search_similar
 from app.validation.allowlist import check_insert, insert_columns, insert_returns_id
@@ -163,6 +164,7 @@ async def write_dlq(
             "write_dlq: wrote DLQ record for table=%s reason=%s retries=%d",
             target_table, failure_reason, retry_count,
         )
+        metrics.record_dlq(target_table, failure_reason)
         return True
     except Exception as exc:  # noqa: BLE001 — must never raise into the graph
         # Never log payload values (nor the driver message, which can echo them):
@@ -173,6 +175,7 @@ async def write_dlq(
             target_table, failure_reason, _payload_hash(payload),
             type(exc).__name__, getattr(exc, "sqlstate", None),
         )
+        metrics.record_dlq_write_failure(target_table, failure_reason)
         return False
 
 
@@ -187,8 +190,10 @@ async def dead_letter(
     DLQ.  Never raises.
     """
     written = False
+    attempted = False               # write_dlq counts its own failures
     try:
         async with get_connection() as conn:
+            attempted = True
             written = await write_dlq(
                 target_table=target_table,
                 payload=payload,
@@ -205,6 +210,8 @@ async def dead_letter(
             "dead_letter: could not record DLQ row for %s — no connection (%s)",
             target_table, type(exc).__name__,
         )
+        if not attempted:
+            metrics.record_dlq_write_failure(target_table, failure_reason)
     return {
         "terminal_status": "DLQ",
         "terminal_reason": dlq_terminal_reason(terminal_reason, written),

@@ -25,6 +25,8 @@ import logging
 
 from psycopg import AsyncConnection
 
+from app.observability import tracing
+
 logger = logging.getLogger(__name__)
 
 # Valid record_type values — enforced at write time.
@@ -80,8 +82,10 @@ async def write_embedding(
             (embedding, content, record_type, json.dumps(metadata)),
         )
         logger.debug("write_embedding: wrote %s record", record_type)
+        tracing.record_store_write(True)
     except Exception as exc:
         logger.error("write_embedding: failed to write %s record: %s", record_type, exc)
+        tracing.record_store_write(False)
 
 
 async def search_similar(
@@ -201,5 +205,7 @@ async def write_semantic_graph_entry(
             source_table, source_column, related_table, related_column,
             relationship_type, confidence,
         )
+        tracing.record_store_write(True)
     except Exception as exc:
         logger.error("write_semantic_graph_entry: failed: %s", exc)
+        tracing.record_store_write(False)

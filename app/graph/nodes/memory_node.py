@@ -49,6 +49,7 @@ from app.config import settings
 from app.db.connection import get_connection
 from app.graph.state import GraphState
 from app.inspector.catalog import get_columns
+from app.observability import tracing
 from app.semantic.embeddings import EmbeddingUnavailableError, embed
 from app.semantic.vector_store import write_embedding, write_semantic_graph_entry
 
@@ -368,6 +369,7 @@ async def memory_node(state: GraphState) -> GraphState:
             "memory_node: unexpected error during memory writes: %s",
             exc, exc_info=True,
         )
+        tracing.record_store_write(False)
 
     logger.info("memory_node: complete — memory_written=True")
     return {**state, "memory_written": True}

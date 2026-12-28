@@ -13,20 +13,20 @@ from typing import Any
 from rich.console import Console
 from rich.theme import Theme
 
-console = Console(
-    theme=Theme({
-        "success":      "bold green",
-        "error":        "bold red",
-        "warning":      "bold yellow",
-        "info":         "bold cyan",
-        "muted":        "dim",
-        "node.active":  "bold blue",
-        "node.done":    "green",
-        "node.error":   "red",
-        "node.pending": "dim white",
-        "node.skipped": "dim",
-    })
-)
+THEME = Theme({
+    "success":      "bold green",
+    "error":        "bold red",
+    "warning":      "bold yellow",
+    "info":         "bold cyan",
+    "muted":        "dim",
+    "node.active":  "bold blue",
+    "node.done":    "green",
+    "node.error":   "red",
+    "node.pending": "dim white",
+    "node.skipped": "dim",
+})
+
+console = Console(theme=THEME)
 
 err_console = Console(stderr=True, style="bold red")
 

@@ -57,6 +57,7 @@ from app.db import ingestion_jobs
 from app.db.ingestion_jobs import TERMINAL_STATUSES, pg_safe
 from app.graph.supervisor import compiled
 from app.graph.trace import build_result
+from app.observability import metrics, tracing
 from app.queue.fcfs import table_lock
 from app.queue.jobs import job_key, utcnow
 from app.queue.streams import (
@@ -139,6 +140,7 @@ class Job:
     attempt: int            # DB_UNAVAILABLE attempts, 1-based
     enqueued_at: datetime
     deliveries: int         # 1 = first delivery; each reclaim adds 1
+    traceparent: str = ""   # trace of the request that enqueued it
 
     @classmethod
     def parse(cls, entry_id: str, fields: dict[str, str], deliveries: int) -> "Job":
@@ -155,15 +157,19 @@ class Job:
             attempt=int(fields["attempt"]),
             enqueued_at=datetime.fromisoformat(fields["enqueued_at"]),
             deliveries=deliveries,
+            traceparent=fields.get("traceparent", ""),
         )
 
     def fields_for_attempt(self, attempt: int) -> list[str]:
         """Flat field/value list of the stream entry for a later attempt."""
-        return [
+        fields = [
             "job_id", self.job_id, "source_id", self.source_id,
             "target_table", self.target_table, "payload", json.dumps(self.payload),
             "attempt", str(attempt), "enqueued_at", self.enqueued_at.isoformat(),
         ]
+        if self.traceparent:
+            fields += ["traceparent", self.traceparent]
+        return fields
 
 
 def initial_state(job: Job) -> dict:
@@ -422,9 +428,23 @@ class GraphWorker:
                              self.name, entry_id, type(exc).__name__, exc)
                 await self._ack(entry_id)
                 return
-            await self._handle(job)
+            await self._handle_traced(job)
         finally:
             self._entry_id = None
+
+    async def _handle_traced(self, job: Job) -> None:
+        """``_handle`` in the job's span, a child of the request that enqueued it."""
+        attributes = {
+            "job.id": job.job_id, "job.source_id": job.source_id, "table.name": job.target_table,
+            "job.attempt": job.attempt, "job.deliveries": job.deliveries, "worker.id": self.name,
+        }
+        with tracing.span("job.process", kind=tracing.SpanKind.CONSUMER, attributes=attributes,
+                          parent=tracing.extract(job.traceparent)):
+            metrics.job_started()
+            try:
+                await self._handle(job)
+            finally:
+                metrics.job_ended()
 
     async def _handle(self, job: Job) -> None:
         if await self._settle_if_terminal(job):
@@ -571,6 +591,10 @@ class GraphWorker:
         )
         logger.info("%s: job %s %s terminal_status=%s table=%s", self.name, job.job_id, status,
                     result["terminal_status"], job.target_table)
+        tracing.set_current(
+            {"job.status": status, "job.terminal_status": result["terminal_status"]})
+        metrics.record_latency(job.source_id, result["terminal_status"] or status,
+                               (completed_at - job.enqueued_at).total_seconds())
         await self._write_row_and_ack(job, status, result, started_at, completed_at, self.name)
 
     async def _store_result(

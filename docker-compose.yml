@@ -117,6 +117,8 @@ services:
     environment:
       POSTGRES_DSN: postgresql+psycopg://${POSTGRES_USER:-etl_user}:${POSTGRES_PASSWORD:-etl_pass}@db:5432/${POSTGRES_DB:-etl_db}
       REDIS_URL: redis://redis:6379/0
+      # Prometheus scrapes worker:8001 over the observability network (not published).
+      WORKER_METRICS_HOST: 0.0.0.0
     depends_on:
       db:
         condition: service_healthy

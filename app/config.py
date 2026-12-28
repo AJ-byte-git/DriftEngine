@@ -128,6 +128,16 @@ class Settings(BaseSettings):
     # Touched while every worker is alive; read by the container healthcheck.
     worker_alive_file: str = "/tmp/driftengine-worker.alive"
 
+    # ── Observability (Phase 7) ───────────────────────────────────────────────
+    # Spans go to stdout ("console") or are not created ("none").
+    tracing_exporter: Literal["console", "none"] = "console"
+    # The worker serves its metrics here (the API has GET /metrics).  0 = off.
+    # Loopback only by default; compose sets 0.0.0.0 so Prometheus can reach it.
+    worker_metrics_port: int = Field(default=8001, ge=0, le=65535)
+    worker_metrics_host: str = "127.0.0.1"
+    # Distinct source_id / table values a metric accepts before counting "other".
+    metrics_max_label_values: int = Field(default=50, ge=1)
+
     @property
     def effective_replica_dsn(self) -> str:
         """DSN for the read pool: REPLICA_POSTGRES_DSN if set, else the primary."""

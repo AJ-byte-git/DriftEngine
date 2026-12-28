@@ -29,6 +29,7 @@ from app.cache import close_redis, get_redis
 from app.config import settings
 from app.db.connection import close_pool, get_connection, init_pool
 from app.db.metadata_tables import bootstrap_metadata_tables
+from app.observability import metrics, tracing
 from app.queue.streams import STREAM_PREFIX, worker_name, worker_stream_names
 from app.workers.graph_worker import GraphWorker
 
@@ -158,6 +159,10 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, manager.request_stop)
+    tracing.setup("driftengine-worker")
+    metrics.set_worker_count(settings.worker_count)
+    metrics_server = metrics.start_worker_server(
+        settings.worker_metrics_port, settings.worker_metrics_host)
     await init_pool()
     try:
         if await _bootstrap(manager._stop):
@@ -166,6 +171,8 @@ async def main() -> None:
     finally:
         await close_redis()
         await close_pool()
+        await metrics.stop_worker_server(metrics_server)
+        await asyncio.to_thread(tracing.shutdown)
         logger.info("worker manager: stopped")
 
 

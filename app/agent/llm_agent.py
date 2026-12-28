@@ -50,6 +50,7 @@ import time
 from app.agent.prompts import PROMPT_NESTED_DDL, PROMPT_SELF_HEAL, PROMPT_TYPE_CONFLICT
 from app.config import settings
 from app.inspector.drift import DriftItem, DriftType
+from app.observability import metrics
 from app.resilience.api_keys import api_key_missing
 from app.resilience.circuit_breaker import CircuitOpenError, breaker
 
@@ -220,7 +221,7 @@ async def _call_gemini(prompt: str) -> str:
 
 # ── Core invocation ───────────────────────────────────────────────────────────
 
-async def _invoke_llm(prompt: str) -> str:
+async def _invoke_llm(prompt: str, call_type: str = "other") -> str:
     """Invoke LLM with Groq → Gemini fallover. Returns cleaned SQL string.
 
     Each provider call runs inside its circuit breaker.  An empty response is
@@ -232,8 +233,11 @@ async def _invoke_llm(prompt: str) -> str:
     # ── Groq ──────────────────────────────────────────────────────────────────
     try:
         async with breaker("groq"):
-            raw = await _call_groq(prompt)
+            with metrics.llm_call("groq", call_type, missing_key=(LLMMissingKeyError,)) as call:
+                raw = await _call_groq(prompt)
+                call.outcome = "success" if _strip_fences(raw) else "empty"
     except CircuitOpenError:
+        metrics.record_llm("groq", call_type, "circuit_open")
         open_providers.append("groq")
         logger.warning("_invoke_llm: groq circuit OPEN — going straight to Gemini fallback")
     except Exception as groq_exc:
@@ -251,8 +255,12 @@ async def _invoke_llm(prompt: str) -> str:
     # ── Gemini fallback ───────────────────────────────────────────────────────
     try:
         async with breaker("gemini_llm"):
-            raw = await _call_gemini(prompt)
+            with metrics.llm_call(
+                    "gemini_llm", call_type, missing_key=(LLMMissingKeyError,)) as call:
+                raw = await _call_gemini(prompt)
+                call.outcome = "success" if _strip_fences(raw) else "empty"
     except CircuitOpenError:
+        metrics.record_llm("gemini_llm", call_type, "circuit_open")
         open_providers.append("gemini_llm")
         logger.error("_invoke_llm: gemini_llm circuit OPEN — no LLM provider available")
         raise LLMCircuitOpenError(
@@ -327,7 +335,7 @@ async def generate_nested_ddl(
         "generate_nested_ddl: table=%s col=%s rag_count=%d",
         table_name, item.column_name, len(budgeted),
     )
-    return await _invoke_llm(prompt)
+    return await _invoke_llm(prompt, call_type="nested_ddl")
 
 
 async def generate_conflict_ddl(
@@ -379,7 +387,7 @@ async def generate_conflict_ddl(
         table_name, item.column_name,
         item.existing_pg_type, item.inferred_pg_type, len(budgeted),
     )
-    return await _invoke_llm(prompt)
+    return await _invoke_llm(prompt, call_type="type_conflict")
 
 
 async def generate_self_heal_sql(
@@ -430,4 +438,4 @@ async def generate_self_heal_sql(
     logger.info(
         "generate_self_heal_sql: table=%s rag_count=%d", table_name, len(budgeted)
     )
-    return await _invoke_llm(prompt)
+    return await _invoke_llm(prompt, call_type="self_heal")
