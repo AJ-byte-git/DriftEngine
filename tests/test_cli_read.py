@@ -555,11 +555,6 @@ class TestMigrations:
     def test_invalid_status(self):
         assert "Invalid --status" in assert_clean_error(invoke("migrations", "list", "--status", "nope"))
 
-    @pytest.mark.parametrize("cmd", ["approve", "reject"])
-    def test_write_stubs(self, cmd):
-        result = invoke("migrations", cmd, "1", "-r", "alice", "--yes")
-        assert result.exit_code == 0 and "available in Phase 5" in result.stdout
-
 
 # ── dlq ──────────────────────────────────────────────────────────────────────
 
@@ -626,10 +621,6 @@ class TestDlq:
 
     def test_inspect_non_integer_id_is_usage_error(self):
         assert invoke("dlq", "inspect", "abc").exit_code == 2
-
-    def test_resolve_stub(self):
-        result = invoke("dlq", "resolve", "1", "-r", "alice", "--yes")
-        assert result.exit_code == 0 and "available in Phase 5" in result.stdout
 
 
 # ── system stats ─────────────────────────────────────────────────────────────

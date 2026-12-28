@@ -1,12 +1,29 @@
-"""app/cli/commands/migrations.py — `migrations list` (read-only); approve/reject are Phase 5."""
+"""app/cli/commands/migrations.py — `migrations list | approve | reject`.
+
+`list` reads the database; approve and reject go over HTTP (app/cli/writes.py).
+"""
 import re
+import unicodedata
 
 import typer
+from rich.padding import Padding
+from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from app.cli.output import cprint
-from app.cli.util import CliError, emit, fetch_all, fmt_age, run_command, status_text
+from app.cli.output import console, cprint
+from app.cli.util import (
+    CliError,
+    command_errors,
+    emit,
+    fetch_all,
+    fmt_age,
+    plain,
+    run_async,
+    run_command,
+    status_text,
+)
+from app.cli.writes import Write, confirm, read_row, require_confirmable, reviewer_name
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -83,28 +100,123 @@ async def _list_impl(status: str, json_out: bool) -> None:
     emit(json_out, rows, render)
 
 
-# ── Write commands: Phase 5 (over HTTP) ──────────────────────────────────────
+# ── approve / reject ─────────────────────────────────────────────────────────
 
+_REVIEW_SQL = """
+    SELECT id, table_name, column_name, ddl_statement, status
+    FROM schema_migration_log
+    WHERE id = %s
+"""
 
-def _phase5_stub() -> None:
-    cprint("[muted](available in Phase 5)[/muted]")
+# (action, the row has a column_name).  column_name is set on a proposal that has
+# not been run; rows without one are older ones whose DDL had already run.
+_CONSEQUENCES = {
+    ("approve", True): "Approving runs this DDL and changes the column type. "
+                       "This cannot be undone.",
+    ("approve", False): "This DDL has already run. Approving only changes the log.",
+    ("reject", True): "Rejecting is permanent: no further proposal will be made "
+                      "for this column.",
+    ("reject", False): "This DDL has already run and is not undone. "
+                       "Rejecting only changes the log.",
+}
 
 
 @app.command("approve")
 def approve(
     migration_id: int = typer.Argument(..., help="Migration id"),
-    reviewer: str = typer.Option(None, "--reviewer", "-r", help="Reviewer name"),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
+    reviewer: str | None = typer.Option(None, "--reviewer", "-r", help="Your name (asked if left out)"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation"),
+    json_out: bool = typer.Option(False, "--json", help="Output as JSON (needs --yes)"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
 ):
-    """Approve a pending migration (available in Phase 5)."""
-    _phase5_stub()
+    """Approve a pending migration; a proposed type change is then run."""
+    _review(migration_id, "approve", reviewer, yes=yes, json_out=json_out, quiet=quiet)
 
 
 @app.command("reject")
 def reject(
     migration_id: int = typer.Argument(..., help="Migration id"),
-    reviewer: str = typer.Option(None, "--reviewer", "-r", help="Reviewer name"),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
+    reviewer: str | None = typer.Option(None, "--reviewer", "-r", help="Your name (asked if left out)"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation"),
+    json_out: bool = typer.Option(False, "--json", help="Output as JSON (needs --yes)"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
 ):
-    """Reject a pending migration (available in Phase 5)."""
-    _phase5_stub()
+    """Reject a pending migration."""
+    _review(migration_id, "reject", reviewer, yes=yes, json_out=json_out, quiet=quiet)
+
+
+def _review(
+    migration_id: int,
+    action: str,
+    reviewer: str | None,
+    *,
+    yes: bool,
+    json_out: bool,
+    quiet: bool,
+) -> None:
+    write = Write(check="driftengine migrations list --status ALL")
+    with command_errors(json_out=json_out, quiet=quiet, interrupted=write.interrupted_message):
+        row = read_row(_REVIEW_SQL, migration_id)
+        if row is None:
+            raise CliError(f"Migration #{migration_id} not found.")
+        if row["status"] != "PENDING_REVIEW":
+            raise CliError(
+                f"Migration #{migration_id} is not waiting for review "
+                f"(status {row['status']}). Nothing was sent."
+            )
+        require_confirmable(yes, json_out)
+        name = reviewer_name(reviewer, json_out)
+        if not yes:
+            _show_for_review(row, action)
+            confirm(f"{action.capitalize()} migration #{migration_id}?")
+
+        result = run_async(write.patch(
+            f"/dashboard/migration/{migration_id}/review",
+            {"action": action, "reviewer_name": name},
+        ))
+        if not isinstance(result.get("status"), str):
+            raise CliError(f"Unexpected response from the API.\n  {write.unknown()}")
+        result["executed"] = result.get("executed") is True
+
+        def render() -> None:
+            line = Text.assemble(
+                "  ", ("✓", "success"), f"  Migration #{migration_id} ",
+                "approved" if action == "approve" else "rejected",
+                " by ", (plain(result.get("reviewed_by") or name), "bold"), ".",
+            )
+            if result["executed"]:
+                line.append(" The DDL was run.")
+            elif action == "approve":
+                line.append(" No DDL was run; only the log changed.")
+            cprint()
+            cprint(line, soft_wrap=True)
+            cprint()
+
+        emit(json_out, result, render)
+
+
+def _show_for_review(row: dict, action: str) -> None:
+    """What is about to be changed.  console, not cprint: --quiet must not hide a question."""
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="bold", no_wrap=True)
+    grid.add_column()
+    grid.add_row("table", Text(plain(row["table_name"]), style="cyan"))
+    column = row["column_name"]
+    grid.add_row("column", Text("—", style="muted") if column is None else Text(plain(column), style="cyan"))
+    grid.add_row("status", status_text(row["status"]))
+
+    # Line breaks stay; any other control character could hide part of the statement.
+    ddl = "".join(
+        c if c in "\n\t" or unicodedata.category(c) != "Cc" else "?" for c in row["ddl_statement"]
+    )
+    console.print(f"\n  Migration #{row['id']}\n", style="bold")
+    console.print(Padding(grid, (0, 0, 0, 2)))
+    console.print()
+    # Highlighted to a Text, not printed as Syntax: Syntax(word_wrap=True) drops
+    # characters where it wraps, and the statement to be run must be shown whole.
+    statement = Syntax("", "sql", theme="monokai", word_wrap=True).highlight(ddl)
+    statement.rstrip()
+    console.print(Padding(statement, (0, 2)))
+    console.print()
+    console.print(Padding(Text(_CONSEQUENCES[action, column is not None], style="warning"), (0, 0, 0, 2)))
+    console.print()

@@ -54,6 +54,7 @@ __all__ = [
     "json_object",
     "plain",
     "print_result",
+    "run_async",
     "run_command",
     "status_text",
     "truncate_lines",
@@ -284,6 +285,11 @@ async def _run_and_close(coro: Awaitable[Any]) -> Any:
                 pass
 
 
+def run_async(coro: Awaitable[Any]) -> Any:
+    """``asyncio.run(coro)``, closing the CLI pool before the event loop ends."""
+    return asyncio.run(_run_and_close(coro))
+
+
 @dataclass
 class Submission:
     """How far a command got, so that Ctrl+C can say what became of the job."""
@@ -343,4 +349,4 @@ def run_command(
 ) -> Any:
     """Run ``impl(*args)`` under :func:`command_errors`; returns what *impl* returned."""
     with command_errors(json_out=json_out, quiet=quiet, interrupted=interrupted):
-        return asyncio.run(_run_and_close(impl(*args)))
+        return run_async(impl(*args))
