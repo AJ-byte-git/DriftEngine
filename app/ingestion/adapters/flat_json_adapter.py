@@ -15,7 +15,7 @@ absent they become ``""`` / ``{}`` so the normalizer reports the usual 422.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
 from app.ingestion.adapters.base_adapter import SourceAdapter
 from app.ingestion.errors import MalformedBodyError, PayloadValidationError
@@ -24,28 +24,52 @@ from app.ingestion.models import NormalizedPayload
 DEFAULT_SOURCE_ID = "default"
 
 
+def shown(name: str) -> str:
+    """*name* quoted for an error message; a long one is cut."""
+    return repr(name if len(name) <= 80 else name[:80] + "…")
+
+
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """One JSON object.  ``json`` would keep the last of two equal keys and drop the rest."""
     obj = dict(pairs)
     if len(obj) != len(pairs):
         seen: set[str] = set()
         key = next(k for k, _ in pairs if k in seen or seen.add(k))
-        shown = repr(key if len(key) <= 80 else key[:80] + "…")
         raise PayloadValidationError(
-            f"Duplicate key {shown} in the JSON body: only one of its values would be kept."
+            f"Duplicate key {shown(key)} in the JSON body: only one of its values would be kept."
         )
     return obj
 
 
-def parse_json_body(raw_body: bytes) -> Any:
+def parse_json_body(
+    raw_body: bytes, parse_float: Callable[[str], Any] | None = None
+) -> Any:
     """``json.loads`` with the ingestion layer's error types.
 
     Invalid JSON is 400.  A key that appears twice in one object, at any depth, is 422.
     """
     try:
-        return json.loads(raw_body, object_pairs_hook=_unique_keys)
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        return json.loads(raw_body, object_pairs_hook=_unique_keys, parse_float=parse_float)
+    # ValueError: JSONDecodeError, UnicodeDecodeError, an integer of over 4300 digits.
+    except (ValueError, RecursionError) as exc:
         raise MalformedBodyError(f"Request body is not valid JSON: {exc}") from exc
+
+
+def parse_envelope(raw_body: bytes, allowed: tuple[str, ...]) -> dict[str, Any]:
+    """The body as an object with no top-level key outside *allowed* (422).
+
+    For the adapters that reshape the body, where such a key would be dropped.
+    """
+    body = parse_json_body(raw_body)
+    if not isinstance(body, dict):
+        raise PayloadValidationError("Request body must be a JSON object.")
+    unknown = next((k for k in body if k not in allowed), None)
+    if unknown is not None:
+        raise PayloadValidationError(
+            f"Unknown top-level key {shown(unknown)}: this source's body may only have "
+            f"{', '.join(map(repr, allowed))}."
+        )
+    return body
 
 
 class FlatJsonAdapter(SourceAdapter):

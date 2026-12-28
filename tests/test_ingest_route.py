@@ -8,7 +8,7 @@ whole gateway pipeline; what differs is covered in test_jobs_api.py.
 
   - the 200 response shape is unchanged (every trace_* key)
   - X-Source-ID reaches the graph state
-  - every gateway status code (400 / 409 / 422 / 429 / 501 / 503) from the real route
+  - every gateway status code (400 / 409 / 422 / 429 / 503) from the real route
   - request idempotency: replay, concurrent duplicates, DB_UNAVAILABLE, exceptions
   - gateway rejections and replays never wait for the per-table FCFS lock
 
@@ -324,22 +324,6 @@ class TestRejections:
     async def test_top_level_array_is_422(self, client):
         _assert_detail_only(await client.post("/ingest/sync", json=[{"table": "t"}]), 422)
 
-    @pytest.mark.parametrize("adapter", ["nested_json", "key_value"])
-    async def test_unimplemented_adapter_is_501(self, table, client, spy, monkeypatch, adapter):
-        monkeypatch.setattr(settings, "source_adapters", {"stub-src": adapter})
-        r = await client.post("/ingest/sync", json=_body(table), headers={"X-Source-ID": "stub-src"})
-        detail = _assert_detail_only(r, 501)["detail"]
-        assert adapter in detail
-        assert spy.calls == 0
-        # other sources keep working
-        assert (await client.post("/ingest/sync", json=_body(table), headers={"X-Source-ID": "ok"})
-                ).status_code == 200
-
-    async def test_unimplemented_adapter_via_body_source_id(self, table, client, monkeypatch):
-        monkeypatch.setattr(settings, "source_adapters", {"stub-src": "key_value"})
-        r = await client.post("/ingest/sync", json={**_body(table), "source_id": "stub-src"})
-        _assert_detail_only(r, 501)
-
     async def test_burst_rate_limit_is_429_with_retry_after(self, table, client, spy, monkeypatch):
         monkeypatch.setattr(settings, "rate_limit_burst", 4)    # (the limiter tests cover 20)
         await _wait_for_safe_window(10, needed_s=4.0)
@@ -580,7 +564,7 @@ class TestPipelineOrder:
     ):
         await workers.stop()
         async with table_lock(table):                       # FCFS lock held by someone else
-            # 422, 400, 501 (normalize)
+            # 422, 400 (normalize, default and configured adapter)
             r = await asyncio.wait_for(client.post("/ingest/sync", json={"table": table}), 2)
             assert r.status_code == 422
             r = await asyncio.wait_for(client.post(
@@ -589,7 +573,7 @@ class TestPipelineOrder:
             monkeypatch.setattr(settings, "source_adapters", {"s": "key_value"})
             r = await asyncio.wait_for(
                 client.post("/ingest/sync", json=_body(table), headers={"X-Source-ID": "s"}), 2)
-            assert r.status_code == 501
+            assert r.status_code == 422                     # a flat body, not key_value
             # 429 (rate limit)
             monkeypatch.setattr(settings, "rate_limit_burst", 0)
             r = await asyncio.wait_for(client.post("/ingest/sync", json=_body(table)), 2)
@@ -643,7 +627,7 @@ class TestOpenAPI:
         assert {"X-Source-ID", "X-Idempotency-Key"} <= set(params)
         assert all(p["in"] == "header" and p["required"] is False for p in params.values())
         assert all(p.get("description") for p in params.values())
-        assert {ok, "400", "409", "415", "422", "429", "501", "503"} | extra == set(op["responses"])
+        assert {ok, "400", "409", "415", "422", "429", "503"} | extra == set(op["responses"])
         for code in ("409", "429", "503"):
             assert "Retry-After" in op["responses"][code]["headers"]
         assert "Idempotent-Replayed" in op["responses"][ok]["headers"]

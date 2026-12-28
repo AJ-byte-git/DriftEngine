@@ -23,19 +23,18 @@ export const NODE_DETAILS: Readonly<Record<string, NodeDetail>> = {
     status: 'built',
   },
   'src-b': {
-    summary: 'Envelope-style JSON bodies (adapter is a stub)',
+    summary: 'Envelope-style {"meta", "data"} bodies on POST /ingest',
     responsibility:
-      'Will unwrap a metadata envelope and read the target table from a nested field.',
+      'Sends {"meta": {"table"}, "data"} bodies with an optional source_id: meta.table is the target table and data is the payload. Other keys inside meta are ignored; any other top-level key gets 422. Used for sources set to nested_json in SOURCE_ADAPTERS.',
     files: ['app/ingestion/adapters/nested_json_adapter.py'],
-    status: 'planned',
-    note: 'The adapter is an interface only: a source configured for it gets HTTP 501. Nested values inside a flat JSON body are accepted today.',
+    status: 'built',
   },
   'src-c': {
-    summary: 'Typed key/value arrays (adapter is a stub)',
-    responsibility: 'Will turn a typed array of key/value fields into a plain payload.',
+    summary: 'Typed key/value arrays on POST /ingest',
+    responsibility:
+      'Sends {"table", "fields": [{"key", "value", "type"}]} bodies with an optional source_id, and turns the fields into a plain payload. type is optional (string, integer, float, boolean); a value is converted only when that is exact, otherwise 422. Used for sources set to key_value in SOURCE_ADAPTERS.',
     files: ['app/ingestion/adapters/key_value_adapter.py'],
-    status: 'planned',
-    note: 'The adapter is an interface only: a source configured for it gets HTTP 501.',
+    status: 'built',
   },
   'source-router': {
     summary: 'Picks the source adapter and validates its output',

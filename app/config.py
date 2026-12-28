@@ -100,6 +100,10 @@ class Settings(BaseSettings):
     # Ingestion adapters (app/ingestion/source_router.py): JSON map of
     # source_id -> adapter name.  Sources not listed use "flat_json".
     # Example: SOURCE_ADAPTERS={"crm":"nested_json","iot":"key_value"}
+    # Bodies (source_id optional in all three):
+    #   flat_json    {"table":"orders","payload":{"amount":9.5}}
+    #   nested_json  {"meta":{"table":"orders"},"data":{"amount":9.5}}
+    #   key_value    {"table":"orders","fields":[{"key":"amount","value":"9.5","type":"float"}]}
     source_adapters: dict[str, Literal["flat_json", "nested_json", "key_value"]] = {}
 
     # ── Schema cache (Phase 5) ────────────────────────────────────────────────

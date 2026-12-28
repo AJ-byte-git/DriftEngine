@@ -10,7 +10,12 @@ body → ``"default"``.  It must be 1–64 characters of ``[A-Za-z0-9_.-]``
 
 The adapter comes from ``settings.source_adapters`` (``source_id`` →
 ``"flat_json" | "nested_json" | "key_value"``).  A source that is not listed
-uses ``flat_json``.
+uses ``flat_json``.  The body shapes (``source_id`` is optional in all three)::
+
+    flat_json    {"table": "orders", "payload": {"amount": 9.5}}
+    nested_json  {"meta": {"table": "orders"}, "data": {"amount": 9.5}}
+    key_value    {"table": "orders",
+                  "fields": [{"key": "amount", "value": "9.5", "type": "float"}]}
 """
 
 from __future__ import annotations

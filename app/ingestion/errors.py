@@ -40,9 +40,3 @@ class UnsupportedContentTypeError(IngestionError):
     """The request is not declared as ``application/json``."""
 
     status_code = 415
-
-
-class AdapterNotImplementedError(IngestionError):
-    """The adapter selected for this source exists as an interface only."""
-
-    status_code = 501
