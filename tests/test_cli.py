@@ -4,12 +4,14 @@ tests/test_cli.py
 CLI Phase 1: command tree, hidden aliases and `system health`.
 
 The health tests run against the live `driftengine` compose stack (Postgres
-5433, Redis 6380, API 8000). They are read-only: Postgres gets `SELECT 1`, Redis
+5433, Redis 6380, API 8000). The one that needs the API is skipped when nothing
+listens on 8000. They are read-only: Postgres gets `SELECT 1`, Redis
 gets a PING (only ever against DB 15 — never DB 0, nothing is written), and the
 API gets `GET /health`.
 """
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -38,6 +40,15 @@ def _health_json(*extra: str):
 @pytest.fixture
 def live_redis(monkeypatch):
     monkeypatch.setattr(settings, "redis_url", LIVE_REDIS_URL)
+
+
+@pytest.fixture
+def live_api():
+    """Skip when nothing listens on 8000. Whatever does listen is tested."""
+    try:
+        socket.create_connection(("localhost", 8000), timeout=1.0).close()
+    except OSError:
+        pytest.skip("no API listening on localhost:8000")
 
 
 # ── command tree ─────────────────────────────────────────────────────────────
@@ -90,7 +101,7 @@ class TestHelp:
 
 
 class TestHealthLive:
-    def test_json_all_ok(self, live_redis):
+    def test_json_all_ok(self, live_api, live_redis):
         result, data = _health_json()
         assert result.exit_code == 0
         assert data == {"api": "ok", "database": "ok", "redis": "ok"}
