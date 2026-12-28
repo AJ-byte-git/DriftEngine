@@ -74,6 +74,11 @@ def build_body(raw: bytes, table: Optional[str]) -> bytes:
     if "table" not in root:
         if table is None:
             raise CliError('Provide --table or include a "table" key in the JSON.')
+        if root.keys() == {"payload"}:
+            raise CliError(
+                'The only key is "payload", so --table would create a column called "payload".\n'
+                '  Send {"table": ..., "payload": {...}}, or pass the fields without "payload".'
+            )
         return b'{"table": %s, "payload": %s}' % (json.dumps(table).encode(), text)
 
     # The API lower-cases table names, so "Orders" and "orders" are one table.

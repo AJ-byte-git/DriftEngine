@@ -190,6 +190,8 @@ class TestLocalErrors:
         (b'{"table": "a", "x": 1}', [], 'no "payload"'),
         (b'{"table": "a", "payload": {"x": 1}, "extra": 2}', [], "ignore these keys"),
         (b'{"x": 1}', [], "Provide --table"),
+        (b'{"payload": {"a": 1}}', ["-t", "a"], 'create a column called "payload"'),
+        (b'{"payload": 5}', ["-t", "a"], 'create a column called "payload"'),
         (b'{"x": 1}', ["-t", "bad-name"], "Invalid table name"),
         (b'{"x": 1}', ["-t", ""], "Invalid table name"),
         (b"{not json", ["-t", "a"], "Invalid JSON"),
