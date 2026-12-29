@@ -1097,7 +1097,7 @@ Volumes:
 
 ### Phase 8 — Integration & Stress Test (Week 4)
 - [x] Update `docs/architecture/agent-guide.md` with new architecture
-- [ ] Re-run stress test (all 50 payloads) against new stack — stopped at payload 30 on 2026-12-29, no LLM provider answered; see `docs/testing/stress-test-results.md`
+- [ ] Re-run stress test (all 50 payloads) against new stack — stopped at payload 30 on 2026-12-29, no LLM provider answered; the rest was skipped by decision; see `docs/testing/stress-test-results.md`
 - [ ] Verify: 3-source ingestion, queue worker distribution, circuit breaker triggering, replica reads, Grafana panels live — all but Grafana verified on 2026-12-29 (reads went to the primary: there is no replica); Grafana was never run
 
 ---

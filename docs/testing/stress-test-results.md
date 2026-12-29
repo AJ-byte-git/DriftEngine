@@ -1,6 +1,7 @@
 # Results: integration scenarios and stress test
 
-**The stress test is not finished.** It stopped at payload 30, because no LLM provider answered any more. 30 of the plan's
+**The stress test is incomplete.** It stopped at payload 30, because no LLM provider answered any more, and it was decided
+not to repeat it. The remaining payloads were skipped. 30 of the plan's
 52 requests were sent (the plan numbers 47 and 48 twice). Of these, 9 ended as the plan expects and 21 did not.
 Every mismatch is explained below; the expectations in [stress-test-plan.md](stress-test-plan.md) were not changed to fit.
 
