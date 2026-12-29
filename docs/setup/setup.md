@@ -7,8 +7,8 @@ database bootstrap, and the React dashboard.
 
 > **What has been run.** Everything here that uses `db` and `redis` in Docker and the API,
 > worker, tests and dashboard on the host. The `app` and `worker` images, Prometheus and
-> Grafana have **never been built or started**: their part of `docker-compose.yml` is
-> checked by tests only.
+> Grafana have **never been run with the current code**: `docker compose up --build` is
+> **UNTESTED**, and their part of `docker-compose.yml` is checked by tests only.
 
 ---
 
@@ -69,8 +69,10 @@ GEMINI_API_KEY=your_gemini_api_key_here
 Leave `POSTGRES_DSN`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`
 at their defaults unless you have a reason to change them.
 
-Without keys the system still works for scalar fields and safe widenings; nested values
-and type conflicts then go to the dead-letter queue as `LLM_UNAVAILABLE`.
+Both variables must be present; leave one empty to switch that provider off. Without keys
+the system still works for scalar fields and safe widenings; nested values and type
+conflicts then go to the dead-letter queue. The README lists
+[what else needs a key](../../README.md#llm-api-keys).
 
 ---
 
@@ -85,7 +87,7 @@ docker compose -p driftengine up -d db redis
 Then follow [Local venv](#local-venv-running-the-tests-on-the-host) and
 [Running the app and the worker on the host](#running-the-app-and-the-worker-on-the-host).
 
-### The whole stack in Docker (never run)
+### The whole stack in Docker (UNTESTED with the current code)
 
 This would start PostgreSQL 16 (with pgvector), Redis 7, the FastAPI backend, the
 worker, Prometheus and Grafana as compose project `driftengine`:
@@ -135,16 +137,13 @@ pip install -e . --no-deps          # the `driftengine` command
 # One-time: the tests use a separate database, etl_test, on the compose Postgres.
 sudo docker compose -p driftengine exec db psql -U etl_user -d etl_db -c "CREATE DATABASE etl_test"
 
-# Point the tests at localhost:5433 (etl_test) and Redis DB 15 on localhost:6380,
-# then run the suite:
-set -a; source .env.test; set +a
+# Run the suite (needs the .env from step 1):
 GROQ_API_KEY= GEMINI_API_KEY= pytest tests      # blank keys: no test needs a provider
 ```
 
-`.env.test` should contain `TEST_POSTGRES_DSN=postgresql://etl_user:etl_pass@localhost:5433/etl_test`
-and `REDIS_URL=redis://localhost:6380/15`. The Redis tests only ever touch DB 15 and flush
-it before and after each test. Never point anything at `localhost:5432` or `localhost:6379`
-— those belong to unrelated projects.
+The tests use `etl_test` on port 5433 and Redis DB 15 on port 6380 by default;
+`TEST_POSTGRES_DSN` and `TEST_REDIS_URL` override them. DB 15 is flushed before and after
+each test, and the suite refuses Redis DB 0 and port 6379.
 
 ### Running the app and the worker on the host
 

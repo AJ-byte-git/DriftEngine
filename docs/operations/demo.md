@@ -1,7 +1,7 @@
 # DEMO.md — Live Demonstration Guide
 ## Autonomous Schema Drift & ETL Migration Engine
 
-> This document is a manual demo guide for presenting the system to stakeholders.
+> A guide to trying the system by hand.
 > All payloads target `etl_db`. Send each payload via the **Payload Tester** page
 > at `http://localhost:9999/tester` or directly via curl as shown.
 > The Execution Trace panel on the right side of the Payload Tester shows the
@@ -37,12 +37,13 @@ payloads over a REST webhook and autonomously:
 | Queue | **Redis Streams** | Jobs from the API to the worker process |
 | Containerisation | **Docker Compose** | PostgreSQL and Redis; the API and the worker run on the host |
 
-### The 7-Node Agent Graph
+### The Agent Graph
 
-Every payload passes through this pipeline. Nodes are skipped when not needed.
+Every payload passes through this pipeline, after a connectivity check on the database. Nodes
+are skipped when not needed.
 
 ```
-Inspector → Semantic → DDL → Validation → Execution → Healing → Memory
+Connectivity guard → Inspector → Semantic → DDL → Validation → Execution → Healing → Memory
 ```
 
 | Node | What it does |

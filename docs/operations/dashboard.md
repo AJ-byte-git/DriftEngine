@@ -2,7 +2,7 @@
 ## Autonomous Schema Drift & ETL Migration Engine
 
 > Development guide for the first version of the React + Vite dashboard. The checklists at the end are
-> done and kept as a record. Since then the redesign (`docs/extended-features/dashboard-spec.md`) added the
+> done and kept as a record. Since then a redesign added the
 > Pipeline, Job Queue and Review Queue pages; approving a type change in the Review Queue runs it, and
 > `POST /dashboard/analysis` accepts only `application/json`. The endpoint descriptions here still apply.
 > Same repository as the main system.
@@ -26,7 +26,7 @@
   - [Analysis](#analysis-page)
 - [Gemini Analysis Contract](#gemini-analysis-contract)
 - [CORS Configuration](#cors-configuration)
-- [What Agents Must Never Do](#what-agents-must-never-do)
+- [Rules](#rules)
 - [Testing Expectations](#testing-expectations)
 - [Development Plan & Task Breakdown](#development-plan--task-breakdown)
 
@@ -756,7 +756,7 @@ export default defineConfig({
 
 ---
 
-## What Agents Must Never Do
+## Rules
 
 - **Never add a new Docker container for the dashboard** — frontend runs on localhost directly
 - **Never interpolate table or database names directly into SQL** — always validate against allowlist first

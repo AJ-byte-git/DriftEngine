@@ -1,9 +1,9 @@
 # Extended System Design Plan
 ## Autonomous Schema Drift & ETL Migration Engine — Advanced Architecture
 
-> This document is the confirmed scope for advancing the system to FAANG/Netflix/Uber-level
-> system design. All decisions below are locked in. Implementation follows this plan exactly.
-> Do not deviate without updating this document first.
+> The design of the extensions to the first version: gateway, queue and workers, resilience,
+> cache, read API and observability. The code cites its sections and amendments. Where the
+> system has moved on, `docs/architecture/guide.md` describes it.
 
 ---
 
@@ -28,7 +28,6 @@
 - [Updated Docker Compose Topology](#updated-docker-compose-topology)
 - [CAP Theorem Position](#cap-theorem-position)
 - [Implementation Phases](#implementation-phases)
-- [What This Demonstrates (Interview Signal Map)](#what-this-demonstrates-interview-signal-map)
 
 ---
 
@@ -132,8 +131,7 @@
 
 > These amendments were agreed after the original plan and design review. Where an amendment conflicts with text
 > elsewhere in this document, **the amendment wins** and the affected section has been edited
-> inline to match. `docs/extended-features/design-review.md` is a historical record and is not
-> updated.
+> inline to match.
 
 **A1 — Async ingest boundary.**
 `POST /ingest` returns `202` + `job_id` **only from Phase 3**. Until then (Phase 2) it keeps today's
@@ -181,7 +179,7 @@ addresses are unchanged (`db:5432`, `redis:6379`). Ports 5432 and 6379 on the ho
 containers and must never be targeted.
 
 **A10 — References.**
-Every reference to the legacy agent-rules file is replaced by `docs/architecture/agent-guide.md`.
+The design rules live in `docs/architecture/guide.md`.
 
 **A11 — Queue depth (2026-11-25).**
 Supersedes the formula in A5: `queue_depth = Σ (lag + pending)` over the worker streams, read from `XINFO GROUPS` for the
@@ -554,7 +552,7 @@ Existing 7-node graph is preserved exactly. Extensions:
 
 ## GraphState Extensions
 
-> GraphState is a locked contract per `docs/architecture/agent-guide.md`. All field additions require developer approval before implementation. This section is that approval — it defines every new field precisely.
+> GraphState is a shared contract (`docs/architecture/guide.md`). This section defines every new field.
 
 ### Updated `GraphState` TypedDict
 
@@ -609,7 +607,7 @@ from typing import Literal
 TerminalStatus = Literal["SUCCESS", "DLQ", "PENDING_REVIEW", "DB_UNAVAILABLE"]
 ```
 
-Every node and router that branches on `terminal_status` must be updated to handle all four values. **`"DB_UNAVAILABLE"` is a new value** — any unhandled branch will silently skip writes, exactly as documented in HANDOFF Entry 16 where `terminal_status=None` caused MemoryAgent to write nothing.
+Every node and router that branches on `terminal_status` must be updated to handle all four values. **`"DB_UNAVAILABLE"` is a new value** — any unhandled branch will silently skip writes, as happened when `terminal_status=None` caused MemoryAgent to write nothing.
 
 ### MemoryAgent — `DB_UNAVAILABLE` Handling
 
@@ -742,7 +740,7 @@ CREATE INDEX idx_ingestion_jobs_table_status
 - TTL: 30 seconds (reduced from 5 minutes — schema data staleness is a correctness problem, not a performance inconvenience)
 - Value: JSON-serialized `{column_name: pg_type}` dict
 
-**Scope contract — critical:** The schema cache is read **only in `semantic_node.py`** (pre-DDL, for cross-table relationship hints). It is **never used in `insert_builder.py`** or anywhere in INSERT construction. The `insert_builder.py` contract (from `docs/architecture/agent-guide.md`) requires a live re-query of `information_schema.columns` after every DDL commit — this must never be bypassed by the cache. A cache miss is always safe — it falls back to a primary read.
+**Scope contract — critical:** The schema cache is read **only in `semantic_node.py`** (pre-DDL, for cross-table relationship hints). It is **never used in `insert_builder.py`** or anywhere in INSERT construction. The `insert_builder.py` contract (from `docs/architecture/guide.md`) requires a live re-query of `information_schema.columns` after every DDL commit — this must never be bypassed by the cache. A cache miss is always safe — it falls back to a primary read.
 
 **Why this matters:** `execution_node.py` re-queries `information_schema` after DDL commits to build the INSERT column list. If the cache were consulted here instead, a DDL commit that added a column would produce an INSERT missing that column — a silent correctness failure. The cache is a read-optimisation for the semantic layer only.
 
@@ -1096,32 +1094,6 @@ Volumes:
 - [ ] Verify spans appear in stdout during local test run
 
 ### Phase 8 — Integration & Stress Test (Week 4)
-- [x] Update `docs/architecture/agent-guide.md` with new architecture
+- [x] Update `docs/architecture/guide.md` with new architecture
 - [ ] Re-run stress test (all 50 payloads) against new stack — stopped at payload 30 on 2026-12-29, no LLM provider answered; the rest was skipped by decision; see `docs/testing/stress-test-results.md`
 - [ ] Verify: 3-source ingestion, queue worker distribution, circuit breaker triggering, replica reads, Grafana panels live — all but Grafana verified on 2026-12-29 (reads went to the primary: there is no replica); Grafana was never run
-
----
-
-## What This Demonstrates (Interview Signal Map)
-
-| Pattern | Where in this system | FAANG interview relevance |
-|---|---|---|
-| Async job queue | Redis Streams + worker pool | Decoupling, throughput, reliability |
-| Load balancing | Consistent hashing → fixed worker per table, pull-based within worker | Horizontal scaling, DDL serialization preserved |
-| Distributed DDL serialization | Consistent hashing of target_table to worker index | Correctness under concurrency, replaces process-local FCFS lock |
-| CAP theorem (CP) | Connectivity guard (liveness) + consistent hashing (DDL serialization) | Explicit consistency/availability tradeoff |
-| Async replication | Read-only pool on primary (production: streaming replica) | Read scaling, eventual consistency understanding |
-| CQRS | Read endpoints on replica, writes on primary | Read/write separation, scalability |
-| Caching (cache-aside) | Redis schema cache with invalidation | Hot path optimization, cache coherence |
-| Idempotency | DDL dedup (drift fingerprint) + client-supplied retry key | Exactly-once semantics, duplicate handling, ETL correctness |
-| Rate limiting | Atomic fixed-window limiter (minute + burst) per source in Redis | Traffic shaping, producer protection |
-| Backpressure | Queue depth 503 guard | System health, consumer protection |
-| Circuit breaker | CLOSED/OPEN/HALF_OPEN on LLM/embedding | Cascade failure prevention, fast-fail |
-| Exponential backoff | Transient error retry decorator | Reliability, thundering herd prevention |
-| Distributed tracing | OpenTelemetry spans per agent node (stdout locally, OTLP in production) | Observability, root cause analysis |
-| Metrics + alerting | Prometheus + Grafana | Golden signals, SLO/SLA awareness |
-| Multi-source ingestion | Source router + adapters | Schema heterogeneity, extensibility |
-| Schema normalization | Per-source adapters | Data contract enforcement |
-| Worker crash recovery | PEL reclaim, max reclaim limit | Fault tolerance, no data loss |
-| DLQ | Existing, extended with new failure modes | Data durability; a dead letter that cannot be written is logged, counted and alerted on |
-| Structured logging | JSON logs with trace_id per request | Debuggability in distributed systems |
