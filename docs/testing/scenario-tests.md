@@ -57,7 +57,7 @@ If connection refused or non-200 — paste output to developer session. Do not p
 docker compose -p driftengine exec -T db psql -U etl_user -d etl_db -c "\dt"
 ```
 
-**Pass condition:** Output lists all 7 system tables:
+**Pass condition:** Output lists all 8 system tables:
 - `schema_migration_log`
 - `dlq_ingestion_failures`
 - `column_presence_log`
@@ -65,6 +65,7 @@ docker compose -p driftengine exec -T db psql -U etl_user -d etl_db -c "\dt"
 - `vector_semantic_graph`
 - `ingestion_jobs`
 - `ingestion_job_writes`
+- `analysis_sessions`
 
 If any table is missing — metadata bootstrap did not run on startup.
 Restart the API and check again:

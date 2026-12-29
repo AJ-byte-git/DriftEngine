@@ -915,7 +915,7 @@ Every structural change, and every proposed one (waiting for review or rejected)
 | `vector_semantic_graph` | pgvector cross-table relationship embeddings |
 | `ingestion_jobs` | Async job state table (write side) |
 | `ingestion_job_writes` | One marker per job whose payload was stored or dead-lettered, so that it happens at most once |
-| `analysis_sessions` | Dashboard analyses; lives in `dashboard_db`, but the name is reserved here too |
+| `analysis_sessions` | Created here too, but unused: the dashboard keeps its analyses in `dashboard_db` |
 
 ### `ingestion_jobs`
 
