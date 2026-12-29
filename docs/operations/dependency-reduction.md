@@ -6,6 +6,8 @@
 
 ---
 
+> A record of a change made on 2026-09-20. The embedding model is now `gemini-embedding-001`.
+
 ## Summary
 
 `sentence-transformers` was removed from `requirements.txt` and the local embedding fallback was removed from `app/semantic/embeddings.py`. This reduced the Docker build download size by **~98%**, from approximately **2.5 GB to 43 MB**.
@@ -107,10 +109,10 @@ The `EmbeddingUnavailableError` degradation path was already implemented in `app
 
 ---
 
-## For the Next Agent
+## For Contributors
 
-- Do **not** re-add `sentence-transformers` or `torch` to `requirements.txt` without explicit instruction
-- Do **not** add a local embedding fallback back to `app/semantic/embeddings.py` without explicit instruction
+- Do **not** re-add `sentence-transformers` or `torch` to `requirements.txt` without discussing it first
+- Do **not** add a local embedding fallback back to `app/semantic/embeddings.py` without discussing it first
 - The `EmbeddingUnavailableError` class remains in `embeddings.py` and its contract is unchanged — callers handle it the same way
 - The `embedding_model_used` field in `SemanticContext` and vector memory metadata will always be `"gemini"` going forward
 - If a fallback is ever needed again, use the **CPU-only torch index** to avoid NVIDIA bloat:

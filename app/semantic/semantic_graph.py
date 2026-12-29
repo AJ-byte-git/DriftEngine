@@ -3,7 +3,7 @@ app/semantic/semantic_graph.py
 ────────────────────────────────
 Cross-table relationship inference and vector_semantic_graph queries.
 
-Rules (from AGENT.md ## SemanticAnalysisAgent Node):
+Rules (docs/architecture/guide.md § SemanticAnalysisAgent Node):
 - Query vector_semantic_graph for source_table = target_table OR
   related_table = target_table.
 - Also check FK candidates: if any drift column ends with _id, query for
@@ -93,7 +93,7 @@ async def get_graph_hints(
         candidate_tables = [base, base + "s", base + "es"]
 
         for candidate_table in candidate_tables:
-            # Self-referential guard (mandatory per AGENT.md):
+            # Self-referential guard (mandatory, docs/architecture/guide.md § SemanticAnalysisAgent Node):
             # Every bootstrapped table has an `id` PK — without this guard,
             # e.g. orders.order_id produces a false-positive INFERRED_FK
             # back to orders.id (same table).
@@ -124,7 +124,7 @@ async def get_graph_hints(
                     candidate_table, exc,
                 )
 
-    # Self-referential guard at return point (mandatory per AGENT_NEW.md):
+    # Self-referential guard at return point (mandatory, docs/architecture/guide.md § SemanticAnalysisAgent Node):
     # Filter out any hints where source_table == related_table regardless
     # of how they were produced (direct query or FK heuristic).
     hints = [h for h in hints if h.source_table != h.related_table]

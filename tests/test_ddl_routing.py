@@ -1,7 +1,7 @@
 """
 tests/test_ddl_routing.py
 ─────────────────────────
-Master decision 25 / F1: ``route_after_ddl`` — a DDL-level terminal outcome
+``route_after_ddl`` — a DDL-level terminal outcome
 (DLQ / PENDING_REVIEW) goes straight to memory; validation, execution and
 healing never run, nothing is inserted into the user table, and exactly one
 dlq_ingestion_failures row records the dead letter.

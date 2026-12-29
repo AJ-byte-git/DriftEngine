@@ -3,7 +3,7 @@ app/semantic/naming_conventions.py
 ────────────────────────────────────
 Layer 1 semantic analysis — pure naming convention pattern rules.
 
-Rules (from AGENT.md ## SemanticAnalysisAgent Node):
+Rules (docs/architecture/guide.md § SemanticAnalysisAgent Node):
 - Pure functions only — no async, no I/O, no DB imports.
 - A name only suggests a type.  It is used if a column of that type keeps the actual
   value exactly; otherwise the type inferred from the value is used.

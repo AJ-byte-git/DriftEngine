@@ -6,7 +6,7 @@ LangGraph node wrapper for SemanticAnalysisAgent.
 Reads from state : drift_report, target_table, payload
 Writes to state  : semantic_context
 
-Invocation condition (from AGENT.md):
+Invocation condition (docs/architecture/guide.md § SemanticAnalysisAgent Node):
   Runs when drift_report contains NEW_NESTED or TYPE_CONFLICT items.  The router
   (route_after_inspector) sends nothing else here.  Pure NEW_SCALAR / TYPE_WIDENING
   drift needs no LLM, so it needs no RAG examples either: ddl_node applies the Layer 1

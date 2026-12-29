@@ -3,7 +3,7 @@ app/validation/syntax.py
 ─────────────────────────
 Stage 1 of the ValidationAgent: pglast AST parse.
 
-Rules (from AGENT.md ## ValidationAgent Node):
+Rules (docs/architecture/guide.md § ValidationAgent Node):
 - Parse using pglast.
 - Reject if parse fails, empty, whitespace-only, or more than one statement.
 - failure_stage: "SYNTAX"

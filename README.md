@@ -1,11 +1,108 @@
-# Autonomous Schema Drift & ETL Migration Engine
+# DriftEngine — Autonomous Schema Drift & ETL Migration Engine
 
-> A self-healing, agentic ETL ingestion system powered by a LangGraph supervisor graph, pgvector RAG memory, and three-layer semantic analysis — autonomously detecting PostgreSQL schema drift, generating safe DDL migrations, and rewriting SQL pipelines on the fly. Built for production-grade correctness with FAANG-level distributed systems patterns: async job queue, Redis Streams worker pool, circuit breakers, CQRS read separation, distributed DDL serialization, and full OpenTelemetry observability.
+DriftEngine is an ingestion service for PostgreSQL that copes with schema drift. It takes JSON payloads over HTTP, compares each one with the live table, and then:
+
+- creates a missing table, adds new columns, and widens a type where no value can be lost
+- asks an LLM for nested values and for type conflicts; a type change runs only after a person approves it
+- stores the row with an explicit INSERT, reads it back, and retries a failed INSERT with an LLM rewrite
+- keeps every payload it cannot store in a dead-letter table
+
+It is built from a LangGraph graph, a Redis Streams worker pool, pgvector for retrieving past events, a React dashboard and a command line.
+
+---
+
+## Project status: in progress
+
+DriftEngine is unfinished. Do not point it at data you care about.
+
+**What has been run**
+
+- The test suite: 2,393 passed, 1 skipped (the skipped test needs an API on port 8000). It needs no LLM key.
+- Live integration scenarios against a real API and worker process, with fake LLM providers: 16 of 16 passed.
+- A stress test with real providers, which is **incomplete**: 30 of the plan's 52 requests were sent, 9 ended as the plan expects and 21 did not. Most of the mismatches come from the plan repeating UNIQUE values of its own seed data. Of the two LLM providers only Gemini answered, for two nested fields; no type conflict or self-healing call was made. [Results](docs/testing/stress-test-results.md).
+
+**What has never been run** (with the current code)
+
+- The `app` and `worker` Docker images, so `docker compose up --build` is untested
+- Prometheus and Grafana: no PromQL query, alert rule or panel has been tried
+- The dashboard in a browser against the real API (its type check and build pass)
+
+**Known limitations**
+
+- **No authentication.** Run it on localhost only, or behind an authenticating proxy.
+- The app connects to PostgreSQL as a **superuser** (the user the compose file creates).
+- Money columns are recognised **by name only** (`*_amount`, `*_price`, `*_cost`, `*_fee`). `plan_amount` becomes `NUMERIC(18,4)`; `amount_due` becomes `double precision`.
+- The memory step makes **one embedding call for every payload key**, also without drift. In the stress test a payload without drift took about 7 s.
+- A column with a **rejected** type change stays blocked: no new change is proposed for it, even after a newer approval.
+- A type change that needs more than about **20 s** cannot be approved.
+- The dashboard's Analysis page needs the `dashboard_db` database, which is **created by hand**.
+- Only one worker process consumes a Redis instance at a time; `WORKER_COUNT` sets the number of workers inside it.
+- Dead-lettered payloads are never replayed automatically.
+
+---
+
+## LLM API keys
+
+You need your own API keys, and the providers' free-tier limits apply. In the stress test, Gemini's free tier allowed 20 requests per day for the model that generates DDL.
+
+| Use | Provider and model | Key |
+|---|---|---|
+| DDL for nested values and type conflicts, self-healing | Groq `qwen/qwen3.8-27b`, then Gemini `gemini-3.5-flash` | `GROQ_API_KEY`, `GEMINI_API_KEY` (either is enough) |
+| Embeddings (retrieval of past events) | Gemini `gemini-embedding-001` only | `GEMINI_API_KEY` |
+| Dashboard Analysis page | Gemini `gemini-3.5-flash` only | `GEMINI_API_KEY` |
+
+Without any key, scalar fields and safe widenings still work. What stops working:
+
+- New nested objects and arrays, and type conflicts, go to the dead-letter queue (`LLM_UNAVAILABLE` or `LLM_CIRCUIT_OPEN`).
+- A failed INSERT cannot be rewritten and ends in the dead-letter queue.
+- Without `GEMINI_API_KEY` there is no retrieval: the LLM gets no past examples, memory records are written with an all-zero vector, and the Analysis page returns an error.
+
+Both variables must be present. Leave one empty (`GROQ_API_KEY=`) to switch that provider off; do not leave the placeholder from `.env.example` in place.
+
+**Data leaves your machine.** Table and column names, samples of payload values and database error messages are sent to these providers.
+
+---
+
+## Quick start
+
+This is the path that has been run: PostgreSQL and Redis from Docker Compose, the API and the worker in a virtualenv on the host, the dashboard with npm. You need Docker with the Compose plugin, Python 3.12, and Node.js 18 or newer.
+
+```bash
+cp .env.example .env              # set GROQ_API_KEY and GEMINI_API_KEY, or leave them empty
+docker compose up -d db redis     # PostgreSQL on 127.0.0.1:5433, Redis on 127.0.0.1:6380
+
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install -e . --no-deps        # the `driftengine` command
+```
+
+Then run each of these in its own terminal (activate the virtualenv in the first two):
+
+```bash
+uvicorn app.main:app --port 8000                  # API
+python -m app.workers.worker_manager              # worker; without it jobs stay PENDING
+cd dashboard && npm install && npm run dev        # dashboard on http://localhost:9999
+```
+
+Send a payload:
+
+```bash
+curl -s -X POST localhost:8000/ingest/sync -H 'Content-Type: application/json' \
+  -d '{"table": "orders", "payload": {"order_id": 1001, "amount": 49.99}}'
+```
+
+The dashboard database (Analysis page only) and the test setup are in [setup](docs/setup/setup.md).
+
+`docker compose up --build`, which also starts the API, the worker, Prometheus and Grafana in containers, is **UNTESTED** with the current code.
 
 ---
 
 ## Table of Contents
 
+- [Project status](#project-status-in-progress)
+- [LLM API keys](#llm-api-keys)
+- [Quick start](#quick-start)
 - [Key Capabilities](#key-capabilities)
 - [System Architecture](#system-architecture)
 - [Agent Roster](#agent-roster)
@@ -37,6 +134,7 @@
 - [Design Decisions](#design-decisions)
 - [Verification Scenarios](#verification-scenarios)
 - [Documentation](#documentation)
+- [License](#license)
 
 ---
 
@@ -44,13 +142,13 @@
 
 | Capability | Description |
 |---|---|
-| **LangGraph Supervisor Graph** | Stateful multi-agent graph with a supervisor orchestrating 8 nodes across conditional edges |
+| **LangGraph Supervisor Graph** | Stateful graph of 8 agent nodes joined by conditional edges |
 | **Three-Layer Semantic Analysis** | Naming convention inference → embedding-based RAG retrieval → cross-table relationship awareness |
 | **pgvector RAG Memory** | Past drift events, schema snapshots, DLQ records, and validated DDL embedded and stored for future retrieval |
 | **Schema Drift Detection** | Compares incoming JSON payload keys and inferred types against live `information_schema.columns` |
 | **Rule-Based DDL Generation** | Generates `ALTER TABLE` statements for clean scalar drift without LLM involvement |
 | **LLM-Assisted Reasoning** | Calls Groq / Gemini for nested/complex types, type conflicts, and self-healing — informed by RAG context |
-| **Cross-Table Semantic Awareness** | Infers FK relationships and naming pattern links across tables, surfaced as schema suggestions |
+| **Cross-Table Semantic Awareness** | Infers likely foreign keys across tables from `*_id` column names, recorded as suggestions |
 | **JSONB Fallback** | Routes nested arrays and volatile objects to PostgreSQL JSONB columns |
 | **Safe Type Widening** | Automatically promotes compatible types (e.g. INT → BIGINT, VARCHAR → TEXT), only when the column cannot hold the value |
 | **Type Conflict Review** | A type change proposed by the LLM is recorded as `PENDING_REVIEW` and runs only when a person approves it; the payload goes to the dead-letter queue. A rejected change is not proposed again |
@@ -68,10 +166,10 @@
 | **Distributed DDL Serialization** | Consistent hashing of `target_table` to a fixed worker preserves FCFS guarantee across processes |
 | **Circuit Breakers** | CLOSED/OPEN/HALF_OPEN state machine per LLM provider; Redis-backed; fast-fail on provider failure |
 | **Schema Cache** | Redis cache-aside on schema snapshots — semantic layer only; never used in INSERT construction |
-| **CQRS Read Separation** | All write-path nodes use `primary_pool`; all read endpoints use `replica_pool` |
+| **CQRS Read Separation** | Graph nodes use `primary_pool`; the read and jobs APIs use `replica_pool` |
 | **OpenTelemetry Tracing** | One span per LangGraph node; trace ID flows from HTTP request through queue into worker |
-| **Prometheus + Grafana** | Golden-signal metrics on ingestion rate, drift events, DLQ, LLM calls, circuit breaker state |
-| **CP Consistency Guarantee** | No graph execution against an unreachable primary; no concurrent DDL on the same table |
+| **Prometheus + Grafana** | Metrics on ingestion rate, drift events, DLQ, LLM calls, circuit breaker state; the configuration has never been run |
+| **Consistency over availability** | No graph execution against an unreachable primary; no concurrent DDL on the same table |
 | **FCFS Concurrency Queue** | Per-table asyncio.Lock serializes concurrent migration operations within each worker |
 
 ---
@@ -94,7 +192,7 @@
 ┌───────────────────────────────────▼──────────────────────────────────────────┐
 │  GATEWAY LAYER                                                                │
 │                                                                               │
-│  Rate Limiter (token bucket) → Idempotency Check → Backpressure Guard       │
+│  Rate Limiter (fixed window) → Idempotency Check → Backpressure Guard       │
 │                                                   202 Accepted + job_id     │
 └───────────────────────────────────────────────────────────────────────────────┘
                                     │
@@ -123,10 +221,10 @@
 │  │ PostgreSQL PRIMARY    │  │ Read Pool (CQRS)   │  │ Redis               │ │
 │  │                       │  │                    │  │                     │ │
 │  │ - User data tables    │  │ Read-only pool on  │  │ - Schema cache      │ │
-│  │ - schema_migration    │──│ primary (prod:     │  │ - Job state         │ │
-│  │   _log                │  │ streaming replica) │  │ - Idempotency keys  │ │
+│  │ - schema_migration    │──│ primary, or a      │  │ - Job state         │ │
+│  │   _log                │  │ replica if set)    │  │ - Idempotency keys  │ │
 │  │ - dlq_failures        │  │                    │  │ - Rate limiter      │ │
-│  │ - column_presence_log │  │ Dashboard reads    │  │ - Circuit state     │ │
+│  │ - column_presence_log │  │ Read API           │  │ - Circuit state     │ │
 │  │ - vector_drift_memory │  │ Audit queries      │  │ - Queue depth       │ │
 │  │ - vector_semantic_    │  │ CQRS read model    │  │                     │ │
 │  │   graph               │  │                    │  │                     │ │
@@ -137,9 +235,9 @@
 ┌───────────────────────────────────▼──────────────────────────────────────────┐
 │  OBSERVABILITY LAYER                                                          │
 │                                                                               │
-│  OpenTelemetry (ConsoleSpanExporter locally, OTLP in production)            │
-│  → Prometheus → Grafana                                                      │
-│  Structured JSON logs per trace_id per agent node                           │
+│  OpenTelemetry spans, one JSON line each on stdout                           │
+│  Prometheus metrics → Grafana                                                │
+│  Text logs                                                                   │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -150,7 +248,6 @@
 | Agent | LangGraph Node | Responsibility |
 |---|---|---|
 | `ConnectivityGuardAgent` | `connectivity_guard` | Liveness check against primary before graph execution — routes `DB_UNAVAILABLE` directly to END |
-| `SupervisorAgent` | `supervisor` | Initializes GraphState, routes between agents based on state, decides terminal conditions |
 | `InspectorAgent` | `inspector` | Queries live schema, produces DriftReport, updates column presence log |
 | `SemanticAnalysisAgent` | `semantic` | Three-layer semantic enrichment, pgvector RAG retrieval, cross-table graph queries |
 | `DDLAgent` | `ddl` | Rule-based and LLM-assisted DDL generation, consumes SemanticContext as input |
@@ -158,6 +255,8 @@
 | `ExecutionAgent` | `execution` | Transactional DDL execution, explicit INSERT construction and execution |
 | `HealingAgent` | `healing` | RAG-informed self-healing retry loop, DLQ routing on exhaustion |
 | `MemoryAgent` | `memory` | Writes all outcomes to pgvector — always the final node before terminal state |
+
+The supervisor is not a node of its own: it is the set of routing functions on the graph's edges. The worker builds the initial state.
 
 ---
 
@@ -382,7 +481,7 @@ All jobs for the same `target_table` always route to the same worker. Within tha
 
 **LangGraph node:** `SemanticAnalysisAgent` in `app/graph/nodes/semantic_node.py`
 
-**Invoked when:** DriftReport contains `NEW_NESTED` or `TYPE_CONFLICT` items, OR when Layer 1 produces a type override for any `NEW_SCALAR` item.
+**Invoked when:** DriftReport contains `NEW_NESTED` or `TYPE_CONFLICT` items. For other drift the DDL node applies the Layer 1 name rules itself.
 
 ### Layer 1 — Naming Convention Inference
 
@@ -416,15 +515,15 @@ Embeds current drift context, queries `vector_drift_memory` via pgvector cosine 
 | DLQ record | `"{table}.{col}: error: {pg_error_message}"` | table, failure_reason, retry_count |
 | Validated DDL | `"{ddl_statement}"` | drift_type, llm_generated, validation_outcome |
 
-**Retrieval:** Embedding model: Gemini `gemini-embedding-001` (768 dimensions) There is no fallback: without it the job runs with an empty RAG context and no memory record is written. Top-K: 5. Similarity: cosine distance via pgvector `<=>` operator.
+**Retrieval:** Embedding model: Gemini `gemini-embedding-001` (768 dimensions). There is no fallback: without it the job runs with an empty RAG context, and memory records are written with an all-zero vector. Top-K: 5. Similarity: cosine distance via pgvector `<=>` operator.
 
 ### Layer 3 — Cross-Table Semantic Graph
 
 Queries `vector_semantic_graph` for inferred relationships between the current table and other known tables:
 
-- **FK pattern:** `orders.customer_id (BIGINT)` + `customers.id (BIGINT PK)` → `INFERRED_FK`
-- **Naming prefix:** `order_items.order_id` + `orders.id` → `NAMING_PATTERN`
-- **Shared prefix:** Tables `order_items` and `order_events` → `SHARED_PREFIX`
+- **FK pattern:** `orders.customer_id` + a table `customer` or `customers` with an `id` column → `INFERRED_FK` (confidence 0.75)
+
+This is the only relationship produced today: `NAMING_PATTERN` and `SHARED_PREFIX` are defined, but nothing creates them.
 
 Relationships stored with confidence (0.0–1.0). Surfaced in `schema_migration_log.semantic_note`. **Never auto-enforced** — human review required before any FK constraint is added.
 
@@ -579,7 +678,7 @@ On failure: the node returns a failed `ValidationResult` with `terminal_status` 
 3. LLM rewrites INSERT
 4. Pass through ValidationAgent (syntax + allowlist only — schema diff skipped)
 5. Execute via QueryRunner, then read the row back: unless every non-null payload value is in the column of its own key, roll it back and count a failed attempt. A rewrite may cast a value, but not rename, omit, replace or narrow a column
-6. On success: write to `schema_migration_log`, update GraphState, hand to MemoryAgent
+6. On success: update GraphState, hand to MemoryAgent
 7. On failure: increment `heal_attempts`, loop
 8. On exhaustion (`heal_attempts == max_retries`): route to DLQ, hand to MemoryAgent
 
@@ -767,7 +866,7 @@ One dashboard with three rows (`infra/grafana/provisioning/dashboards/json/drift
 
 **File:** `app/routers/read_api.py`, `app/routers/jobs_api.py`
 
-All write-path graph nodes use `primary_pool`. All read endpoints use `replica_pool`.
+All graph nodes use `primary_pool`. The read API and the jobs API use `replica_pool`; the `/dashboard/*` endpoints use the primary.
 
 `replica_pool` is configured with `default_transaction_read_only=on` — any write attempted through it is rejected at the connection level.
 
@@ -831,7 +930,7 @@ If the value does not fit, but a wider type of the same kind holds it (`INT` →
 
 ### LLM (DDL generation & self-healing)
 
-**Providers:** Groq (`qwen/qwen3.8-27b`) primary → Gemini Flash fallback
+**Providers:** Groq (`qwen/qwen3.8-27b`) primary → Gemini (`gemini-3.5-flash`) fallback
 
 **Invoked for:** `NEW_NESTED` DDL, `TYPE_CONFLICT` resolution proposals, self-healing INSERT rewrites
 
@@ -845,7 +944,7 @@ If the value does not fit, but a wider type of the same kind holds it (`INT` →
 
 **Provider:** Gemini `gemini-embedding-001` — 768 dimensions, free tier. The pgvector column is fixed at `vector(768)`.
 
-**No fallback:** the local `sentence-transformers` model was removed to keep the image small. If the call fails, the job continues with an empty RAG context and without a memory record.
+**No fallback:** the local `sentence-transformers` model was removed to keep the image small. If the call fails, the job continues with an empty RAG context, and the memory record is written with an all-zero vector.
 
 **Circuit breaker:** When OPEN for Gemini embedding, SemanticAgent returns empty RAG context with `embedding_model_used: "circuit_open"`.
 
@@ -897,8 +996,7 @@ Every structural change, and every proposed one (waiting for review or rejected)
 - `column_presence_log` tracks `last_seen_at` per column
 - After N consecutive absent runs (`STALE_COLUMN_THRESHOLD`, default 100), status → `STALE_COLUMN_CANDIDATE`
 - No automated column removal ever
-- Double verification required: acknowledge → second confirmation → only then consider structural change
-- MemoryAgent writes a `DRIFT_EVENT` record for stale flags so future agents have context
+- The flag is only a report (`driftengine schema stale`, and a count on the dashboard): dropping a column is left to a person
 
 ---
 
@@ -962,9 +1060,9 @@ Subsequent columns are added by the DDL Agent as drift is detected.
 | `prometheus` | Prometheus v3.13.5 | 9090 | Scrapes the API and the worker; one alert rule |
 | `grafana` | Grafana 12.4.15 | 3001 (host) → 3000 (container) | Dashboard and Prometheus datasource, both provisioned |
 
-All ports are published on 127.0.0.1 only. The `app` and `worker` images, Prometheus and Grafana have never been run; development runs the API and the worker on the host against `db` and `redis` (see [setup](docs/setup/setup.md)).
+All ports are published on 127.0.0.1 only. The `app` and `worker` images, Prometheus and Grafana have never been run with the current code; development runs the API and the worker on the host against `db` and `redis` (see [setup](docs/setup/setup.md)).
 
-Compose project name is `driftengine`; host ports 5432, 6379 and 3000 belong to unrelated projects and are never used.
+Compose project name is `driftengine`. The host ports are moved off the defaults (5433, 6380, 3001) so that they do not collide with another PostgreSQL, Redis or web server on the machine.
 
 **Production only (commented out):** `db_replica` — PostgreSQL 16 streaming replica on host port 5434. Full configuration documented in `docker-compose.yml`. Zero application code changes required to activate — swap `replica_pool` DSN only.
 
@@ -1052,7 +1150,7 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 | Queue backend | Redis Streams consumer groups | PEL crash recovery, consumer groups, message replay |
 | Idempotency — DDL | Drift fingerprint hash (SHA-256 over drift items) | Dedup schema migrations, not row insertions |
 | Idempotency — requests | Client-supplied `X-Idempotency-Key` | Server cannot know if two identical payloads are a retry or distinct events |
-| CQRS read separation | Read-only pool on primary; streaming replica in production | Pattern demonstrated in code; replica is infrastructure, not application |
+| CQRS read separation | Read-only pool on primary; streaming replica in production | A replica needs only a DSN change, no code change |
 | Schema cache TTL | 30 seconds | Schema staleness is a correctness problem — 5 min is unsafe |
 | Schema cache scope | `semantic_node.py` only (pre-DDL) | `insert_builder.py` must always re-query live |
 | OTel exporter | `ConsoleSpanExporter` locally; OTLP in production | Instrumentation code is the signal; one-line swap for production |
@@ -1097,9 +1195,9 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 **Expected:** Consistent hashing routes both to the same worker. FCFS queue serializes them within the worker. First completes full graph. Second re-runs InspectorAgent — finds column already added — `NO_DRIFT` → direct INSERT. No DDL race.
 
 ### Scenario 7 — Cross-Table Semantic Hint
-**Setup:** Table `orders` has `customer_id BIGINT`. New table `customers` receives first payload with `id BIGINT`.
+**Setup:** Table `customers` exists (every table DriftEngine creates has an `id` primary key). Table `orders` receives a payload with `customer_id` and a nested object, which makes the semantic layer run. Needs an LLM key.
 
-**Expected:** SemanticAnalysisAgent detects `customers.id` (BIGINT PK pattern) + `orders.customer_id` (BIGINT FK candidate). Confidence > 0.7: `vector_semantic_graph` updated with `INFERRED_FK`. `schema_migration_log.semantic_note` includes FK hint. No constraint auto-added.
+**Expected:** SemanticAnalysisAgent matches `orders.customer_id` to `customers.id`. Confidence 0.75 > 0.7: MemoryAgent writes an `INFERRED_FK` row to `vector_semantic_graph`, and `schema_migration_log.semantic_note` includes the hint. No constraint is added.
 
 ---
 
@@ -1107,9 +1205,8 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 
 | File | Description |
 |---|---|
-| [`docs/architecture/agent-guide.md`](docs/architecture/agent-guide.md) | Agent development guide — node contracts, GraphState rules, forbidden actions, interaction protocols |
+| [`docs/architecture/guide.md`](docs/architecture/guide.md) | Architecture and contributor guide — node contracts, GraphState, safety invariants |
 | [`docs/extended-features/plan.md`](docs/extended-features/plan.md) | Full extended architecture specification — all 9 layers, implementation phases, decision log |
-| [`docs/extended-features/design-review.md`](docs/extended-features/design-review.md) | Architecture review of the extended plan — gaps, conflicts, recommendations (all resolved in plan.md) |
 | [`docs/testing/testing-plan.md`](docs/testing/testing-plan.md) | Unit and integration testing plan across all layers |
 | [`docs/testing/scenario-tests.md`](docs/testing/scenario-tests.md) | 7 live scenario test definitions with expected assertions |
 | [`docs/testing/stress-test-plan.md`](docs/testing/stress-test-plan.md) | 50-payload SaaS stress test plan (Phases A–D) |
@@ -1119,4 +1216,10 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 | [`docs/operations/demo.md`](docs/operations/demo.md) | Live demo guide — all scenarios, payloads, curl commands, dashboard walkthrough |
 | [`docs/operations/demo-ready.md`](docs/operations/demo-ready.md) | Demo readiness checklist and system status verification |
 | [`docs/operations/dashboard.md`](docs/operations/dashboard.md) | Dashboard frontend documentation |
+| [`docs/operations/dependency-reduction.md`](docs/operations/dependency-reduction.md) | Why the local embedding fallback was removed |
 
+---
+
+## License
+
+[MIT](LICENSE) © 2026 Anirudha Joshi

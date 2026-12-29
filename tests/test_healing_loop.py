@@ -3,7 +3,7 @@ tests/test_healing_loop.py
 ───────────────────────────
 Tests for app/healing/loop.py and app/graph/nodes/healing_node.py.
 
-Coverage targets (from AGENT.md ## Testing Expectations):
+Coverage targets (docs/architecture/guide.md § Testing Expectations):
   ✓ Success on retry 1
   ✓ Success on retry 2
   ✓ Exhaustion at retry 3 → DLQ record written, terminal_status="DLQ"

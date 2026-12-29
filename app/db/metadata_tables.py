@@ -3,7 +3,7 @@ app/db/metadata_tables.py
 ──────────────────────────
 Bootstraps all system/infrastructure tables on application startup.
 
-Rules (from AGENT.md):
+Rules (docs/architecture/guide.md § Database Interaction Rules):
 - This is the ONLY place CREATE TABLE appears for system tables.
 - All statements use CREATE TABLE IF NOT EXISTS — safe to run on every startup.
 - CREATE EXTENSION IF NOT EXISTS vector is enabled here.

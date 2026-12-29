@@ -4,7 +4,7 @@ app/graph/supervisor.py
 LangGraph StateGraph definition for the Autonomous Schema Drift & ETL Migration Engine.
 
 Registers all 8 nodes and wires conditional edges as specified in
-docs/architecture/agent-guide.md ## LangGraph Graph Architecture, extended by
+docs/architecture/guide.md § LangGraph Graph Architecture, extended by
 docs/extended-features/plan.md (Phase 4, Amendment A6):
 
     START → connectivity_guard ─┬─ DB_UNAVAILABLE ──────────────────────→ END
@@ -117,7 +117,7 @@ def route_after_inspector(state: GraphState) -> str:
 
 
 def route_after_ddl(state: GraphState) -> str:
-    """Route after DDLAgent (master decision 25).
+    """Route after DDLAgent.
 
     Every TerminalStatus value is handled explicitly:
 
@@ -213,7 +213,7 @@ def route_after_healing(state: GraphState) -> str:
 def build_graph() -> StateGraph:
     """Construct and return the compiled LangGraph StateGraph.
 
-    Node registration order (agent-guide.md, plus the Phase 4 entry guard):
+    Node registration order (docs/architecture/guide.md):
       connectivity_guard → inspector → semantic → ddl → validation →
       execution → healing → memory
     """
@@ -262,7 +262,7 @@ def build_graph() -> StateGraph:
     graph.add_edge("semantic", "ddl")
 
     # ddl → validation normally; a DDL-level terminal outcome (DLQ /
-    # PENDING_REVIEW) goes straight to memory (master decision 25).
+    # PENDING_REVIEW) goes straight to memory.
     graph.add_conditional_edges(
         "ddl",
         route_after_ddl,

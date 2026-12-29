@@ -3,7 +3,7 @@ app/execution/query_runner.py
 ──────────────────────────────
 Parameterized INSERT execution.
 
-Rules (from AGENT.md ## ExecutionAgent Node):
+Rules (docs/architecture/guide.md § ExecutionAgent Node):
 - Execute with parameterized bound_values — never string-interpolated values.
 - On success: return inserted row id.
 - On exception: raise InsertExecutionError with pg_error_message and pg_traceback.

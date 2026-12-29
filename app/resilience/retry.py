@@ -28,7 +28,7 @@ What is retried — only exceptions in ``retry_on`` (a whitelist), **except**:
   - anything in ``never_retry``.
 Business-logic errors are never retried because they are not in ``retry_on``.
 
-Usage rule (plan.md, B4 brief): apply only to *acquiring* something or to
+Usage rule (plan.md § Layer 7): apply only to *acquiring* something or to
 idempotent reads/calls.  Never to DDL, INSERT, DLQ or memory writes, nor to
 LLM DDL generation (the circuit breaker covers that).
 

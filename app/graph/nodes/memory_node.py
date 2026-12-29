@@ -32,7 +32,7 @@ Write paths:
       semantic_context.semantic_graph_hints is non-empty AND
       confidence > settings.semantic_graph_confidence_threshold
 
-Rules (from AGENT.md):
+Rules (docs/architecture/guide.md § MemoryAgent Node):
 - Only MemoryAgent writes to vector_drift_memory and vector_semantic_graph.
 - Write failures are caught and logged — never raised. Memory writes are
   best-effort and must never block the HTTP response.

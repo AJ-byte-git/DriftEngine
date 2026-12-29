@@ -3,7 +3,7 @@ app/validation/schema_diff.py
 ──────────────────────────────
 Stage 3 of the ValidationAgent: live information_schema confirmation.
 
-Rules (from AGENT.md ## ValidationAgent Node):
+Rules (docs/architecture/guide.md § ValidationAgent Node):
 - Re-query information_schema.columns — NEVER use cached snapshot.
 - For ADD COLUMN: confirm column does NOT yet exist.
 - For ALTER COLUMN TYPE: confirm column exists AND current type matches

@@ -5,7 +5,6 @@
 @tailwind utilities;
 
 /* ── Design tokens ──────────────────────────────────────────────────────────
- * Source of truth: docs/extended-features/dashboard-redesign-agent.md §2.
  * Consumed via the gray-class overrides below, the `canvas` / `edge` Tailwind
  * colours (tailwind.config.ts) and, for SVG children only, var(--c-*) directly.
  */
@@ -23,26 +22,26 @@
   /* ── Borders ─────────────────────────────────── */
   --c-border:               #252d40;   /* cards, panels */
   --c-border-node:          #232b3f;   /* node idle border */
-  --c-border-node-selected: #00d4e8;   /* VERIFIED S2 — cyan, hard rect */
+  --c-border-node-selected: #00d4e8;   /* cyan, hard rect */
   --c-border-node-active:   #3b82f6;   /* node executing */
   --c-border-node-error:    #ef4444;   /* node error */
 
   /* ── Text ────────────────────────────────────── */
   --c-text-primary:         #e2e8f0;
-  --c-text-secondary:       #8892a4;   /* VERIFIED S1 — node sublabels */
+  --c-text-secondary:       #8892a4;   /* node sublabels */
   --c-text-disabled:        #475569;
 
   /* ── Accent ──────────────────────────────────── */
   --c-accent:               #4f46e5;   /* indigo-600 — nav, buttons */
   --c-accent-hover:         #6366f1;   /* indigo-500 */
-  --c-selection:            #00d4e8;   /* VERIFIED S2 */
+  --c-selection:            #00d4e8;
 
   /* ── Semantic status ─────────────────────────── */
   --c-success:              #22c55e;
   --c-warning:              #f59e0b;
   --c-error:                #ef4444;
 
-  /* ── Semantic edge colors (VERIFIED S1/S4) ───── */
+  /* ── Semantic edge colors ─────────────────────── */
   --c-edge-payload:         #00d4e8;   /* main ingestion path — teal */
   --c-edge-queue:           #fb923c;   /* stream → worker — amber */
   --c-edge-ddl:             #a78bfa;   /* DDL / schema mutations — violet */
@@ -54,7 +53,6 @@
 
 /* ── React Flow theme (Pipeline canvas) ─────────────────────────────────────
  * Maps the @xyflow/react --xy-* variables onto the design tokens.
- * Source: dashboard-redesign-agent.md §2.
  */
 .react-flow {
   --xy-background-color-default:        var(--c-bg-base);
@@ -253,7 +251,7 @@
   color: #a5b4fc;
 }
 
-/* ── Pipeline canvas edge animation (agent doc §4.3) ─────────────────────── */
+/* ── Pipeline canvas edge animation ───────────────────────────────────── */
 @keyframes flow-idle {
   from { stroke-dashoffset: 24; }
   to   { stroke-dashoffset: 0; }

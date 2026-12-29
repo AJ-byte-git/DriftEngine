@@ -4,7 +4,7 @@ app/resilience/circuit_breaker.py
 Redis-backed circuit breaker, one per external provider
 (docs/extended-features/plan.md § Layer 7 "Circuit Breaker — LLM Providers").
 
-Providers (exactly these — master decision 23): ``groq``, ``gemini_llm``,
+Providers (exactly these): ``groq``, ``gemini_llm``,
 ``gemini_embedding``.
 
 State machine

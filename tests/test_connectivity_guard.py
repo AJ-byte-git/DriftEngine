@@ -316,7 +316,7 @@ class TestSupervisorShape:
             ("inspector", "execution", True),
             ("inspector", "memory", True),
             ("semantic", "ddl", False),
-            # decision 25 (F1): ddl → validation | memory
+            # ddl → validation | memory
             ("ddl", "validation", True),
             ("ddl", "memory", True),
             ("validation", "execution", True),

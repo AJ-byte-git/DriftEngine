@@ -1,9 +1,9 @@
 """
 app/semantic/embeddings.py
 ───────────────────────────
-Embedding generation using Gemini text-embedding-004 (primary and only provider).
+Embedding generation using Gemini gemini-embedding-001 (primary and only provider).
 
-Public interface (from AGENT.md ## Semantic Layer Contracts):
+Public interface (docs/architecture/guide.md § Semantic Layer Contracts):
 
     async def embed(text: str) -> tuple[list[float], str]:
         # Returns (embedding_vector, model_used)
@@ -11,7 +11,7 @@ Public interface (from AGENT.md ## Semantic Layer Contracts):
         # Vector is always length 768
 
 Provider order:
-  1. Gemini text-embedding-004 (768 dimensions)
+  1. Gemini gemini-embedding-001 (768 dimensions)
   2. On API failure → raise EmbeddingUnavailableError
 
 Resilience (plan.md § Layer 7):
@@ -90,7 +90,7 @@ TRANSIENT_EMBEDDING_ERRORS = _transient_embedding_errors()
 
 @retry(retry_on=TRANSIENT_EMBEDDING_ERRORS, name="gemini.embed_content")
 async def _embed_gemini(text: str) -> list[float]:
-    """Call Gemini text-embedding-004 and return a 768-dim vector.
+    """Call Gemini gemini-embedding-001 and return a 768-dim vector.
 
     Raises Exception on any API error; EmbeddingMissingKeyError (not retried)
     when GEMINI_API_KEY is empty.
@@ -128,7 +128,7 @@ async def _embed_gemini(text: str) -> list[float]:
 async def embed(text: str) -> tuple[list[float], str]:
     """Embed *text* and return (vector, model_used).
 
-    Uses Gemini text-embedding-004 exclusively. Raises EmbeddingUnavailableError
+    Uses Gemini gemini-embedding-001 exclusively. Raises EmbeddingUnavailableError
     if the API call fails.
 
     The returned vector is always exactly settings.embedding_dimension (768) floats.

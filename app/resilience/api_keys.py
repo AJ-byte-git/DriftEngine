@@ -1,7 +1,7 @@
 """
 app/resilience/api_keys.py
 ──────────────────────────
-Fail-fast check for empty provider API keys (master decision 25).
+Fail-fast check for empty provider API keys.
 
 ``api_key_missing(provider, value, env_name)`` returns True when *value* is
 empty or whitespace.  Callers then raise their provider's existing

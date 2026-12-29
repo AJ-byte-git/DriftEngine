@@ -311,7 +311,7 @@ export type NodeVisualState = 'idle' | 'active' | 'visited' | 'error' | 'success
  * Extra (invisible) handle ids on every canvas node. The default handles —
  * target on the Left, source on the Right — have no id. These four are for
  * edges that leave/enter from above or below: lane edges and routes that must
- * bypass nodes (agent doc §3.3).
+ * bypass nodes.
  */
 export type TargetHandleId = 't-top' | 't-bottom'
 export type SourceHandleId = 's-top' | 's-bottom'

@@ -14,12 +14,12 @@ Two pools enforce the CQRS read/write boundary at the application layer
   otherwise the primary DSN — locally both pools point at the same instance.
   Used via ``get_replica_pool()`` / ``get_replica_connection()``.
 
-Rules (from AGENT.md):
+Rules (docs/architecture/guide.md § Database Interaction Rules):
 - Driver: psycopg3 (psycopg[binary,pool]) async interface only.
-- All connections must come from these pools — no module creates its own connection.
+- The graph takes its connections from these pools.
 - DDL must never run with autocommit=True.
 
-Resilience (plan.md § Layer 7, master decision 25):
+Resilience (plan.md § Layer 7):
 - Both pools run ``AsyncConnectionPool.check_connection`` on every checkout,
   so a connection killed server-side (DB restart, idle-TCP kill,
   ``pg_terminate_backend``) is discarded and replaced transparently.

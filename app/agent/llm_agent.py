@@ -3,12 +3,13 @@ app/agent/llm_agent.py
 ───────────────────────
 LLM orchestration — Groq primary, Gemini Flash fallback.
 
-Rules (from AGENT.md ## LLM Integration Rules):
-- Only this module calls the LLM — no other module does so.
+Rules (docs/architecture/guide.md § LLM Integration Rules):
+- All LLM calls of the ingestion pipeline are made here (the dashboard's Analysis
+  endpoint calls Gemini itself).
 - Does NOT import rule_engine.py.
 - Provider failover:
-    1. Groq (llama3-70b-8192)
-    2. On 429 or timeout → wait 2s → retry once on Groq
+    1. Groq (qwen/qwen3.8-27b)
+    2. On failure → wait 2s → retry once on Groq
     3. On second Groq failure → Gemini Flash
     4. On Gemini failure → raise LLMUnavailableError
 - Strip ```sql and ``` fences, and backticks around the answer, before returning.
@@ -147,9 +148,9 @@ def _budget_rag(prompt_base: str, rag_examples: list[dict]) -> list[dict]:
 # ── Groq call ─────────────────────────────────────────────────────────────────
 
 async def _call_groq(prompt: str) -> str:
-    """Call Groq llama3-70b-8192 and return stripped text output.
+    """Call Groq qwen/qwen3.8-27b and return stripped text output.
 
-    Retries once after 2s on 429 or timeout before raising.
+    Retries once after 2s on any failure before raising.
     Empty GROQ_API_KEY → LLMMissingKeyError, before the SDK is touched.
     """
     if api_key_missing("groq", settings.groq_api_key, "GROQ_API_KEY"):

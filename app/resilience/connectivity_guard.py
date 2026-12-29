@@ -8,7 +8,7 @@ Primary connectivity guard (docs/extended-features/plan.md § Layer 7
 returns True/False.  It is a TCP/session liveness probe, not a consistency
 guarantee (see plan.md § "New node: connectivity_guard_node.py").
 
-- Own connection (master decision 25): the probe opens a dedicated,
+- Own connection: the probe opens a dedicated,
   short-lived ``psycopg.AsyncConnection`` to the primary, runs ``SELECT 1`` and
   closes it.  It never borrows from ``primary_pool``, so a saturated pool or a
   stale pooled connection cannot produce a false ``DB_UNAVAILABLE``.

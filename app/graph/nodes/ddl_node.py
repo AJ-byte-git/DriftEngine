@@ -35,7 +35,7 @@ Rules:
 - LLMCircuitOpenError (LLM provider circuit breaker(s) OPEN, plan.md § Layer 7)
   → DLQ with terminal_reason "LLM_CIRCUIT_OPEN: ..." — the LLM was skipped.
 - A DDL-level DLQ is terminal: the supervisor routes it straight to memory
-  (route_after_ddl, master decision 25), so validation / execution / healing
+  (route_after_ddl), so validation / execution / healing
   never run and the payload is not inserted.  Because healing is no longer
   reached, this node records the dead letter itself — one
   dlq_ingestion_failures row via app.healing.loop.dead_letter (the only module

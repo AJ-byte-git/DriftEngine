@@ -7,7 +7,7 @@ GraphState is the TypedDict passed through every node in the supervisor graph.
 Each node reads only the fields it needs and writes only its own output fields.
 No node writes to another node's output fields.
 
-Rules (from AGENT.md ## GraphState Contract):
+Rules (docs/architecture/guide.md § GraphState Contract):
 - every field is initialised by app/workers/graph_worker.initial_state()
 - memory_written initialised to False
 - source_id / job_id / db_reachable were added by extended-architecture Phase 1
@@ -18,7 +18,7 @@ Rules (from AGENT.md ## GraphState Contract):
   terminal_status="DB_UNAVAILABLE" (the graph then ends without any write).
 - terminal_status is typed as TerminalStatus | None.  Every node/router that
   branches on it must handle all four values explicitly — an unhandled value
-  silently skips writes (HANDOFF Entry 16).
+  silently skips writes.
 - Every node signature: async def node_name(state: GraphState) -> GraphState
 """
 
@@ -47,7 +47,7 @@ class GraphState(TypedDict):
     # ── Input ──────────────────────────────────────────────────────────────────
     payload: dict
     target_table: str
-    source_id: str          # ingestion source (X-Source-ID header; "default" until Phase 2)
+    source_id: str          # ingestion source (X-Source-ID header; "default" if none)
     job_id: str             # UUID assigned at enqueue time; flows through the graph for tracing
 
     # ── Connectivity guard output ──────────────────────────────────────────────
