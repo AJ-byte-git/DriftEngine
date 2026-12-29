@@ -1,6 +1,6 @@
 # DriftEngine CLI — Design Specification
 
-> **Type:** Research and design specification
+> **Type:** Design specification, kept in line with the CLI as built (2026-12-29)
 > **Date:** 2026-11-03
 > **Scope:** Mode 1 — one-shot commands + TUI watch. No interactive REPL.
 > **Output:** `docs/extended-features/cli-spec.md`
@@ -31,7 +31,7 @@ live in the terminal. The dashboard is a visualization layer; the CLI is the ope
 layer.
 
 The CLI adds:
-- **Scriptability** — every command is pipeable and returns exit 0/1. Works in CI,
+- **Scriptability** — every command is pipeable and returns a defined exit code (§6). Works in CI,
   Makefiles, cron jobs, deployment scripts.
 - **Speed** — approving 40 pending migrations, draining a DLQ, checking circuit breaker
   states — all from one command without opening a browser.
@@ -77,7 +77,8 @@ pgcli's design principles applied here:
 - **Syntax highlighting in output** — DDL statements in migration history render with
   SQL highlighting via `rich.Syntax`, not as plain strings.
 - **Explicit prompt on destructive operations** — `approve`, `reject`, `resolve` ask
-  for confirmation unless `--yes` is passed or stdin is non-interactive.
+  for confirmation unless `--yes` is passed. Without a terminal they refuse to run
+  without `--yes`; they never confirm by themselves.
 - **`--json` flag on everything** — every command supports machine-readable output.
 
 ---
@@ -88,7 +89,8 @@ pgcli's design principles applied here:
 
 | Library | Version | Role |
 |---|---|---|
-| `typer` | `>=0.12` | Command definition, argument/option parsing, `--help` generation |
+| `typer` | `0.16.0` | Command definition, argument/option parsing, `--help` generation |
+| `click` | `8.1.8` | Pinned: typer 0.16 does not enforce required arguments with click 8.2+ |
 | `rich` | `>=13.7` | Tables, panels, syntax highlighting, `Live` for TUI watch |
 | `python-dotenv` | `>=1.0` | `.env` loading in CLI context |
 | `httpx` | `<0.28` | Already installed — HTTP for `ingest` and review/resolve |
@@ -104,12 +106,11 @@ pgcli's design principles applied here:
 The CLI imports `app.*` directly — it does not call the FastAPI server over HTTP,
 with two exceptions:
 
-1. **`driftengine ingest`** — calls `POST /ingest` via HTTP because the ingest endpoint
-   runs the full LangGraph graph inside FastAPI's lifespan (pool init, bootstrap). This
-   is not safely importable as a standalone function. The CLI is an HTTP client here.
+1. **`driftengine ingest`** — calls the API, which checks the payload and queues it for
+   the worker. Both processes must be running.
 2. **`driftengine migrations approve/reject`** and **`driftengine dlq resolve`** — call
-   the dashboard review endpoints via HTTP because the review logic involves pgvector
-   writes and DDL application that live inside the router.
+   the dashboard review endpoints via HTTP, so that a type change is checked and run in
+   one place. The API must be running; the worker need not be.
 
 All read commands (schema, jobs list, stats, etc.) use direct DB import — no HTTP,
 no FastAPI server required.
@@ -169,7 +170,7 @@ driftengine sys   → system
 ### 4.1 `driftengine ingest`
 
 ```
-driftengine ingest send <file_or_stdin> [--table <table>] [--watch] [--json] [--yes]
+driftengine ingest send <file_or_stdin> [--table <table>] [--watch [--timeout <s>]] [--json] [--quiet]
 ```
 
 **Arguments and options:**
@@ -177,22 +178,25 @@ driftengine ingest send <file_or_stdin> [--table <table>] [--watch] [--json] [--
 - `--table` / `-t` — target table (required if not in the JSON body as `"table"` key)
 - `--watch` / `-w` — show live TUI pipeline panel while job executes
 - `--json` — output result as JSON
-- `--yes` / `-y` — skip confirmation (non-interactive)
+- `--timeout` — only with `--watch`: stop watching after this many seconds. The job keeps
+  running; exit code 1
+- `--yes` / `-y` — accepted, but `send` never asks anything
 
 **Flow:**
 1. Read and validate JSON from file or stdin
 2. Resolve table from `--table` flag or JSON `"table"` key
-3. Detect API mode: check if `GET /jobs` endpoint exists (async arch)
-   - Async available → `POST /ingest` → `job_id` → poll
-   - Not available → `POST /ingest` → synchronous full result
-4. Without `--watch`: one-line result
-5. With `--watch`: live TUI panel (§5)
+3. Without `--watch`: `POST /ingest/sync`, then a one-line result
+4. With `--watch`: `POST /ingest`, then the live TUI panel (§5)
+
+**Format.** The CLI always sends the `flat_json` shape, `{"table": ..., "payload": {...}}`,
+without an `X-Source-ID`; it cannot send `nested_json` or `key_value`. The API ignores extra
+top-level keys in `flat_json`, so the CLI refuses a file that has any. The JSON text is sent
+as it was read: a number that cannot be stored exactly is refused by the API with 422.
 
 **Output without `--watch`:**
 ```
   ✓  SUCCESS   orders   5.1s   (job: a3f9bc12)
   ✗  DLQ       orders   8.2s   TYPE_CONFLICT on column amount
-  ⚠  PENDING_REVIEW   orders   3.4s   LLM_GENERATED requires human sign-off
 ```
 
 **`--json` output:**
@@ -206,7 +210,7 @@ driftengine ingest send <file_or_stdin> [--table <table>] [--watch] [--json] [--
 }
 ```
 
-**Exit codes:** 0 = SUCCESS, 1 = DLQ / PENDING_REVIEW / DB_UNAVAILABLE / error
+**Exit codes:** 0 = SUCCESS, 1 = DLQ or an error, 2 = wrong usage (see §6)
 
 ---
 
@@ -245,11 +249,12 @@ terminal_reason, enqueued_at, started_at, completed_at, worker_id, result (colla
 #### `driftengine jobs track <job_id>`
 
 ```
-driftengine jobs track <job_id>
+driftengine jobs track <job_id> [--timeout <s>] [--json]
 ```
 
-Live TUI pipeline panel (§5). Polls until terminal state. Ctrl+C exits without
-stopping the job.
+Live TUI pipeline panel (§5). Polls until terminal state; exit 0 only for SUCCESS.
+`--timeout` stops watching after that many seconds (exit 1), Ctrl+C at once (exit 130);
+neither stops the job.
 
 ---
 
@@ -293,7 +298,7 @@ Queries `schema_migration_log`. DDL rendered with `rich.Syntax` (SQL highlightin
   ALTER TABLE orders ALTER COLUMN customer_id TYPE BIGINT
 
   #31   3h ago    LLM_GENERATED     PENDING_REVIEW
-  ALTER TABLE orders ADD COLUMN metadata JSONB
+  ALTER TABLE orders ALTER COLUMN amount TYPE TEXT
 ```
 
 #### `driftengine schema stale`
@@ -322,12 +327,18 @@ Default filter: `PENDING_REVIEW`. Queries `schema_migration_log`.
 driftengine migrations approve <id> --reviewer <name> [--yes]
 ```
 
-Shows DDL, prompts for confirmation (unless `--yes` or non-interactive), then calls
-`PATCH /dashboard/migration/{id}/review` with `action: approve`.
+Shows the DDL and asks for confirmation (unless `--yes`), then calls
+`PATCH /dashboard/migration/{id}/review` with `action: approve`. **Approving runs the type
+change.** The API checks it against the live schema first and answers 409 if it would lose a
+stored value or no longer fits; the row then stays pending. Dead-lettered payloads are not
+sent again.
+
+Without a terminal, or with `--json`, `--yes` and `--reviewer` are required; otherwise the
+command exits 1 and sends nothing.
 
 ```
   Pending migration #42 on orders:
-  ALTER TABLE orders ADD COLUMN metadata JSONB
+  ALTER TABLE orders ALTER COLUMN amount TYPE TEXT
 
   Approve? [y/N]: y
   ✓ Migration #42 approved by alice
@@ -335,7 +346,8 @@ Shows DDL, prompts for confirmation (unless `--yes` or non-interactive), then ca
 
 #### `driftengine migrations reject <id>`
 
-Same as approve with `action: reject`.
+Same as approve with `action: reject`. It runs nothing, and the column gets no further
+proposals.
 
 ---
 
@@ -374,7 +386,8 @@ with `(N more lines)` note.
 driftengine dlq resolve <id> --reviewer <name> [--yes]
 ```
 
-Confirms then calls `PATCH /dashboard/dlq/{id}/resolve`.
+Confirms (same rules as `approve`), then calls `PATCH /dashboard/dlq/{id}/resolve`. It only
+marks the entry; the payload is not sent again. The reviewer name is not stored.
 
 ---
 
@@ -503,10 +516,9 @@ complete before the CLI can observe job state — they are not shown.
 |---|---|---|
 | `SUCCESS` | green | `✓ Complete in {duration}s` |
 | `DLQ` | red | `✗ Dead-letter queue — {reason}` |
-| `PENDING_REVIEW` | yellow | `⚠ Pending review — {reason}` |
 | `DB_UNAVAILABLE` | bright red | `✗ DB unreachable — job re-queued` |
 
-After terminal state: panel freezes. Shows `Press Ctrl+C to exit` at the bottom.
+After the terminal state the last panel stays on screen and the command exits.
 
 ### Polling strategy
 
@@ -543,14 +555,21 @@ Every command supports `--json`:
 ### `--quiet` flag
 
 Suppresses all output except errors. Exit code still set correctly.
-Non-interactive stdin (piped) does not enable `--quiet` automatically — it only
-skips confirmation prompts.
+Non-interactive stdin (piped) does not enable `--quiet` automatically.
 
 ### Confirmation prompts
 
-Destructive commands (`approve`, `reject`, `resolve`) always prompt unless:
-- `--yes` / `-y` passed explicitly
-- stdin is not a TTY (non-interactive mode — auto-confirms)
+`approve`, `reject` and `resolve` always ask unless `--yes` / `-y` is passed. If they cannot
+ask, because stdin is not a terminal or `--json` is set, they exit 1 and send nothing.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Done; for `ingest send` and `jobs track`: the job ended in SUCCESS |
+| 1 | The job ended otherwise, `--timeout` ran out, a question was declined or could not be asked, or an error |
+| 2 | Wrong usage: a missing argument, an unknown option or command, a value out of range |
+| 130 | Ctrl+C |
 
 ### Terminal width
 
@@ -615,7 +634,8 @@ name = "driftengine"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-    "typer>=0.12",
+    "typer==0.16.0",
+    "click==8.1.8",
     "rich>=13.7",
     "python-dotenv>=1.0",
 ]
@@ -654,6 +674,8 @@ app/
     ├── main.py              ← typer app + group registration + aliases
     ├── db.py                ← CLI-scoped async pool
     ├── output.py            ← rich console singleton, helpers, color system
+    ├── util.py              ← error handling, exit codes, formatting helpers
+    ├── writes.py            ← confirmation and the PATCH calls of approve/reject/resolve
     ├── commands/
     │   ├── __init__.py
     │   ├── ingest.py
@@ -670,6 +692,8 @@ app/
 ---
 
 ## 10. Phased Implementation Roadmap
+
+All six phases are done. The list is kept as a record of the order.
 
 ### Phase 1 — Foundation
 `pyproject.toml`, `app/cli/` skeleton, `driftengine --help` works,
@@ -703,7 +727,8 @@ exception guard audit.
 
 | Package | Version | Status | Notes |
 |---|---|---|---|
-| `typer` | `>=0.12` | **New — required** | CLI framework, `--help` generation |
+| `typer` | `0.16.0` | **New — required** | CLI framework, `--help` generation |
+| `click` | `8.1.8` | **Pinned** | typer 0.16 does not work with click 8.2+ |
 | `rich` | `>=13.7` | **New — required** | Tables, panels, syntax, Live TUI |
 | `python-dotenv` | `>=1.0` | **New — required** | `.env` loading in CLI context |
 | `httpx` | `<0.28` | Already installed | Ingest + review/resolve HTTP calls |

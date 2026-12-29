@@ -130,8 +130,7 @@
 
 ## Amendments (2026-11-08)
 
-> These amendments were agreed after the original plan and design review, and are tracked in
-> `docs/progress/master-tracker.md` (Agreed decisions). Where an amendment conflicts with text
+> These amendments were agreed after the original plan and design review. Where an amendment conflicts with text
 > elsewhere in this document, **the amendment wins** and the affected section has been edited
 > inline to match. `docs/extended-features/design-review.md` is a historical record and is not
 > updated.
@@ -172,8 +171,8 @@ index (15), flushed per test. No Redis mocks, no fakeredis.
 
 **A8 — Phase 1 checklist.**
 "Configure PostgreSQL streaming replication" is replaced by "Commented-out `db_replica` service block
-(documentation only)". The `GraphState` and `memory_node` items move from Phase 4 into Phase 1, matching
-HANDOFF. Phase 4 keeps `connectivity_guard_node` wiring.
+(documentation only)". The `GraphState` and `memory_node` items move from Phase 4 into Phase 1.
+Phase 4 keeps `connectivity_guard_node` wiring.
 
 **A9 — Ports and naming.**
 Compose project name is `driftengine` (pinned via top-level `name:` in `docker-compose.yml`).
@@ -205,12 +204,26 @@ in `app/queue/streams.py`.
 - *Stream lease.* `ingestion_jobs:worker-{i}:lease` allows one consuming process per stream. A second worker process waits.
 - *No second run after an outcome.* The worker saves a checkpoint as soon as the graph has an outcome, before `memory_node`.
   A reclaimed job that has a terminal result or a checkpoint only gets its bookkeeping finished.
-  **Remaining window:** the process dies between the commit of the row INSERT (or DLQ row) and the checkpoint write, one Redis
-  round trip later, or Redis is unreachable at that moment and the process then dies. The row is then written twice.
-  Closing it needs the `job_id` stored in the same transaction as the INSERT.
+  The window between the commit of the row and the checkpoint is closed by A13.
 - *Enqueue does not fail open.* If Redis does not confirm the job, both ingest routes return 503 with the `job_id`.
 - *Unhandled graph exception* → `CRASHED` at once, not re-run: its writes are unknown.
 - *Idempotency* records hold the `job_id`, not a response; see Layer 2, Part B.
+
+**A13 — Phase 8 as built (2026-12-28).**
+- *At most one stored payload per job.* The row INSERT, or the DLQ row, commits together with a row in the new system table
+  `ingestion_job_writes` (`job_id` primary key, `app/db/job_writes.py`). A job that is run again finds it and is finished from
+  it, without `trace_*` sections and without a memory record.
+- *Refused proposals.* A proposal that fails validation ends the job in `DLQ` (`VALIDATION_REJECTED`, or `TYPE_CONFLICT`). No node
+  sets `terminal_status = PENDING_REVIEW` any more; it remains the status of a proposal in `schema_migration_log`.
+- *Review.* Approving a type change runs it, in one transaction with the log row, after a check against the live schema.
+- *Exact values.* JSON numbers that a float would round or cannot hold, NUL characters and lone surrogates → 422, in all three
+  source formats. A long number sent as a string keeps every digit.
+- *Access.* Compose publishes every port on 127.0.0.1 only. The API answers only to `ALLOWED_HOSTS` (400 otherwise), and
+  `POST /dashboard/analysis` accepts only `application/json` (415 otherwise).
+- *`GET /jobs`* returns `result: null` for each job; fetch it with `GET /jobs/{job_id}`.
+- *Provider time limits.* `LLM_TIMEOUT_S` (45 s per provider, retries included) and `EMBEDDING_TIMEOUT_S` (10 s per attempt). The stress
+  test met a Gemini call that did not answer; the SDK would have waited 10 minutes, and the breaker does not see a hang.
+- *Alert.* `DeadLetterWriteFailed` in `infra/prometheus/alerts.yml`. No Alertmanager, and Prometheus has never been run.
 
 ---
 
@@ -290,8 +303,8 @@ Different source systems send different payload shapes. Source A sends flat JSON
 **`app/ingestion/adapters/`**
 - `base_adapter.py` — abstract `SourceAdapter` interface with `normalize(raw_body: bytes) -> NormalizedPayload`
 - `flat_json_adapter.py` — fully implemented: pass-through, extracts `target_table` from body, minimal normalization
-- `nested_json_adapter.py` — interface defined, not implemented. Would unwrap metadata envelope and extract `target_table` from a nested field (e.g. `body["meta"]["table"]`)
-- `key_value_adapter.py` — interface defined, not implemented. Would convert `[{key, value, type}]` array to plain dict
+- `nested_json_adapter.py` — implemented: `{"meta": {"table": ...}, "data": {...}}`; other keys in `meta` are ignored
+- `key_value_adapter.py` — implemented: `{"table": ..., "fields": [{"key", "value", "type"}]}`; `type` is optional (`string`, `integer`, `float`, `boolean`) and converts only when exact
 
 **`app/ingestion/schema_normalizer.py`**
 - After adapter runs, validates that the normalized payload has `target_table` (string) and `payload` (dict), and validates and lower-cases the table name and the top-level keys
@@ -309,7 +322,7 @@ POST /ingest
   → pass to gateway layer
 ```
 
-`source_id` precedence: `X-Source-ID` header → `source_id` in the body → `"default"`; it must be 1–64 characters of `[A-Za-z0-9_.-]` (HTTP 400 otherwise). The adapter for a source comes from `SOURCE_ADAPTERS` (a JSON map `source_id → flat_json | nested_json | key_value`); unlisted sources use `flat_json`, and the two unimplemented adapters make `/ingest` answer **501**. Malformed JSON → 400; a missing or invalid `table` or `payload` (non-empty object) → 422.
+`source_id` precedence: `X-Source-ID` header → `source_id` in the body → `"default"`; it must be 1–64 characters of `[A-Za-z0-9_.-]` (HTTP 400 otherwise). The adapter for a source comes from `SOURCE_ADAPTERS` (a JSON map `source_id → flat_json | nested_json | key_value`); unlisted sources use `flat_json`, which ignores top-level keys other than `table`, `payload` and `source_id`. Malformed JSON → 400; a missing or invalid `table` or `payload` (non-empty object) → 422.
 
 **Names:** `table` and the top-level payload keys must fully match `[A-Za-z_][A-Za-z0-9_]{0,62}` and are **lower-cased** by the schema normalizer, before rate limiting, idempotency, stream assignment and the job record. They become unquoted SQL identifiers, which PostgreSQL folds to lower case. 422 for any other key (the message names it), for two keys that differ only in case, and for DriftEngine's own tables or `pg_*` names as `table`. Keys inside nested objects are data and are stored as sent.
 
@@ -427,7 +440,7 @@ PENDING   → job enqueued in Redis Stream, idempotency key written
 RUNNING   → worker claims job via XREADGROUP on its own stream, sets job:{id}:status = RUNNING,
             streams the graph (compiled.astream) and writes current_node to job:{id}:progress
 SUCCESS   → graph completes, worker writes result, ACKs stream entry
-FAILED    → graph terminal_status DLQ or PENDING_REVIEW, worker writes result, ACKs
+FAILED    → graph terminal_status DLQ, worker writes result, ACKs
 PENDING   → graph ended with DB_UNAVAILABLE: worker atomically ACKs, sets status back to PENDING and
             schedules the job for 30s later (attempt counter carried in the new stream entry)
 CRASHED   → (a) DB_UNAVAILABLE on the 3rd attempt, or (b) worker dies and the PEL entry has been
@@ -854,33 +867,35 @@ For transient errors (network blips, DB timeouts — not business logic failures
 | `queue_depth` | Gauge | — |
 | `worker_active_count` | Gauge | — |
 | `healing_attempts_total` | Counter | `table`, `outcome` |
+| `dlq_write_failures_total` | Counter | `table`, `failure_reason` |
 | `cache_hits_total` | Counter | `cache_key_type` |
 | `cache_misses_total` | Counter | `cache_key_type` |
 | `replica_lag_seconds` | Gauge | — |
 
-**Scrape endpoint:** `GET /metrics` (Prometheus format)
+**Scrape endpoints:** `GET /metrics` on the API, and the worker process's own on port 8001 (`WORKER_METRICS_PORT`)
 
 ### Grafana Dashboard
 
-Three panels:
+One dashboard with three rows. Checked by tests only; Grafana has never been run.
 
-**Panel 1 — Ingestion Pipeline Health**
+**Row 1 — Ingestion Pipeline Health**
 - Request rate (req/s) by source
 - Queue depth over time
 - Worker utilization (active / total)
 - P50 / P95 / P99 ingestion latency
 
-**Panel 2 — Schema Drift Activity**
+**Row 2 — Schema Drift Activity**
 - Drift type breakdown (pie: NO_DRIFT / NEW_SCALAR / NEW_NESTED / TYPE_WIDENING / TYPE_CONFLICT)
 - Tables with most drift activity (bar)
 - DLQ rate over time
 - Healing success rate
 
-**Panel 3 — Resilience State**
+**Row 3 — Resilience State**
 - Circuit breaker state per provider (Groq / Gemini LLM / Gemini Embedding)
 - LLM call duration P95
 - Rate limit rejections (429s) by source
 - CP guard partition events
+- Dead-letter writes that failed
 
 ---
 
@@ -1031,8 +1046,8 @@ Volumes:
 - [x] `app/ingestion/source_router.py`
 - [x] `app/ingestion/adapters/base_adapter.py` — abstract interface
 - [x] `app/ingestion/adapters/flat_json_adapter.py` — full implementation
-- [x] `app/ingestion/adapters/nested_json_adapter.py` — stub with interface + docstring
-- [x] `app/ingestion/adapters/key_value_adapter.py` — stub with interface + docstring
+- [x] `app/ingestion/adapters/nested_json_adapter.py` — a stub in Phase 2, implemented later
+- [x] `app/ingestion/adapters/key_value_adapter.py` — a stub in Phase 2, implemented later
 - [x] `app/ingestion/schema_normalizer.py`
 - [x] `app/gateway/idempotency.py`
 - [x] `app/gateway/rate_limiter.py`
@@ -1059,7 +1074,7 @@ Volumes:
 - [x] `app/resilience/retry.py`
 - [x] Wire circuit breaker into `llm_agent.py` and `embeddings.py`
 - [x] Wire connectivity guard as `connectivity_guard_node` into LangGraph supervisor (entry node; `DB_UNAVAILABLE` → END directly, `memory_node` skipped)
-- [ ] *(GraphState fields, `TerminalStatus` and the `memory_node` `DB_UNAVAILABLE` branch moved to Phase 1 — Amendment A8)*
+- [x] *(GraphState fields, `TerminalStatus` and the `memory_node` `DB_UNAVAILABLE` branch moved to Phase 1 — Amendment A8)*
 
 ### Phase 5 — Caching Layer (Week 3)
 - [x] `app/cache/schema_cache.py` (TTL `SCHEMA_CACHE_TTL_S`, default 30 s; fails open)
@@ -1073,15 +1088,15 @@ Volumes:
 - [x] Replica lag monitoring query (not yet run against a real standby)
 
 ### Phase 7 — Observability (Week 3–4)
-- [ ] `app/observability/tracing.py` — OTel setup, `ConsoleSpanExporter` locally, production note for OTLP swap
-- [ ] `app/observability/metrics.py` — Prometheus metrics
-- [ ] Instrument all 7 graph nodes + new layers with spans and metrics
-- [ ] `GET /metrics` endpoint
-- [ ] Grafana dashboard JSON (3 panels)
+- [x] `app/observability/tracing.py` — OTel setup, `ConsoleSpanExporter` locally, production note for OTLP swap
+- [x] `app/observability/metrics.py` — Prometheus metrics
+- [x] Instrument all 8 graph nodes + new layers with spans and metrics
+- [x] `GET /metrics` endpoint
+- [x] Grafana dashboard JSON (3 rows; never loaded into a running Grafana)
 - [ ] Verify spans appear in stdout during local test run
 
 ### Phase 8 — Integration & Stress Test (Week 4)
-- [ ] Update `docs/architecture/agent-guide.md` and `HANDOFF.md` with new architecture
+- [x] Update `docs/architecture/agent-guide.md` with new architecture
 - [ ] Re-run stress test (all 50 payloads) against new stack
 - [ ] Verify: 3-source ingestion, queue worker distribution, circuit breaker triggering, replica reads, Grafana panels live
 
@@ -1108,5 +1123,5 @@ Volumes:
 | Multi-source ingestion | Source router + adapters | Schema heterogeneity, extensibility |
 | Schema normalization | Per-source adapters | Data contract enforcement |
 | Worker crash recovery | PEL reclaim, max reclaim limit | Fault tolerance, no data loss |
-| DLQ | Existing, extended with new failure modes | Data durability, zero payload loss |
+| DLQ | Existing, extended with new failure modes | Data durability; a dead letter that cannot be written is logged, counted and alerted on |
 | Structured logging | JSON logs with trace_id per request | Debuggability in distributed systems |

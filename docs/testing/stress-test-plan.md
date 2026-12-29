@@ -1,9 +1,12 @@
 # STRESS_TEST_PLAN.md — SaaS Real-Life Stress Test
 ## Autonomous Schema Drift & ETL Migration Engine
 
-> Agent-executable end-to-end stress test. One agent runs all 4 phases sequentially.
-> Read AGENT.md, HANDOFF.md, and SCENARIO_TESTS.md before starting.
-> Docker stack must be running. Seed data must be injected before Phase A begins.
+> End-to-end stress test, four phases in sequence. The results of the last run, with every
+> deviation from the expectations below, are in [stress-test-results.md](stress-test-results.md).
+> The setup was brought up to date on 2026-12-29: the API and the worker run on the host, the data goes
+> to a database of its own, and settings are passed in the environment. **The payloads and their
+> expected results are unchanged**, including those that the last run showed to be wrong.
+> The numbers 47 and 48 are used twice (C2 and D), so the plan sends 52 requests, not 50.
 > Stop on hard failures. Log all warnings. Do not clean up data after the run.
 
 ---
@@ -18,7 +21,6 @@
 - [Phase C — Adversarial & Concurrent Stress](#phase-c--adversarial--concurrent-stress-payloads-3446)
 - [Phase D — Stale Detection & Semantic Graph Verification](#phase-d--stale-detection--semantic-graph-verification-payloads-4750)
 - [Report Structure](#report-structure)
-- [Handoff Entry Template](#handoff-entry-template)
 
 ---
 
@@ -26,42 +28,43 @@
 
 Complete every step before sending Payload 1. Do not skip.
 
-### Step 1 — Verify Docker stack is healthy
+### Step 1 — Databases, and a database for the test
 
 ```bash
-docker compose ps
-curl -s http://localhost:8000/health
+docker compose -p driftengine up -d db redis
+docker compose -p driftengine exec -T db createdb -U etl_user etl_stress
 ```
 
-**Pass condition:** Both `db` and `app` running. Health endpoint returns non-error JSON.
-App container may show Docker healthcheck `unhealthy` due to missing `curl` in slim image — this is a known issue and does not affect functionality. Confirm by checking the health endpoint directly.
+`etl_stress` keeps the run away from `etl_db`. To remove it afterwards:
+`docker compose -p driftengine exec -T db dropdb -U etl_user etl_stress`.
 
-### Step 2 — Set stale column threshold to 20
+### Step 2 — Start the API and the worker, with a stale column threshold of 20
+
+Settings in the environment win over `.env`, which stays as it is. The keys come from `.env`.
 
 ```bash
-# Edit .env — change STALE_COLUMN_THRESHOLD from 100 to 20
-# Then restart the app container
-docker compose restart app worker
-sleep 5
+export POSTGRES_DSN=postgresql://etl_user:etl_pass@127.0.0.1:5433/etl_stress
+export REDIS_URL=redis://127.0.0.1:6380/14
+export STALE_COLUMN_THRESHOLD=20
+uvicorn app.main:app --port 8000 > logs/stress_app.log 2>&1 &
+python -m app.workers.worker_manager > logs/stress_worker.log 2>&1 &
 curl -s http://localhost:8000/health
 ```
-
-Confirm the app came back up cleanly after restart.
 
 ### Step 3 — Inject seed data
 
 ```bash
-docker compose exec -T db psql -U postgres -d etl_db < seed_data.sql
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress < seed_data.sql
 ```
 
 Verify:
 
 ```bash
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT COUNT(*) FROM tenants;"
 # Expected: 5
 
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT COUNT(*) FROM users;"
 # Expected: 25
 ```
@@ -71,42 +74,30 @@ If either count is wrong — stop. Do not proceed. Report to developer session.
 ### Step 4 — Verify system tables are clean
 
 ```bash
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT COUNT(*) FROM schema_migration_log;"
 # Expected: 0
 
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT COUNT(*) FROM vector_drift_memory;"
 # Expected: 0
 
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT COUNT(*) FROM dlq_ingestion_failures;"
 # Expected: 0
 ```
 
 If any count is non-zero — previous test run data exists. Report to developer for cleanup decision before proceeding.
 
-### Step 5 — Start Docker log capture
+### Step 5 — Logs
 
-Start capturing Docker logs to files before the first payload. Run these in the background:
-
-```bash
-docker compose logs -f app worker > logs/stress_app.log 2>&1 &
-docker compose logs -f db > logs/stress_db.log 2>&1 &
-```
-
-Create the `logs/` directory first if it doesn't exist:
-
-```bash
-mkdir -p logs
-```
-
-Record both background process PIDs — you will need them to stop log capture at the end.
+The API and the worker write to `logs/` (step 2; run `mkdir -p logs` first). The database's log is
+`docker compose -p driftengine logs db`.
 
 ### Step 6 — Verify Gemini embedding is reachable
 
 ```bash
-docker compose exec app python -c "
+python -c "
 import asyncio
 from app.semantic.embeddings import embed
 async def check():
@@ -128,8 +119,8 @@ Free tier constraints for this run:
 | Provider | Limit | Estimated usage this run |
 |---|---|---|
 | Groq | ~1,000 requests/day | ~8 calls (payloads 28–33 + concurrent conflicts) |
-| Gemini LLM (`gemini-3.5-flash`) | ~1,500 requests/day | ~8 calls (same as Groq — fallback only) |
-| Gemini Embedding (`gemini-embedding-001`) | ~1,500 requests/day | ~150–200 calls (2–4 per payload × 50 payloads) |
+| Gemini LLM (`gemini-3.5-flash`) | 5 requests/minute (seen on 2026-12-29); leave 15 s between payloads 28–33 | ~8 calls (same as Groq — fallback only) |
+| Gemini Embedding (`gemini-embedding-001`) | ~1,500 requests/day | ~500 calls: about one per payload key, 7–12 per payload (measured) |
 
 **Gemini embedding is the binding constraint.** If a `429 RESOURCE_EXHAUSTED` error appears during the run:
 1. Wait 60 seconds
@@ -539,22 +530,22 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ```bash
 # A1 — All 5 tables exist
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;"
 # Expected: customers (if seeded), events, invoices, subscriptions, tenants, users
 
 # A2 — schema_migration_log has entries only for bootstrapped tables
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT DISTINCT table_name FROM schema_migration_log ORDER BY table_name;"
 # Expected: events, invoices, subscriptions — NOT tenants or users
 
 # A3 — RAG memory established
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT record_type, COUNT(*) FROM vector_drift_memory GROUP BY record_type;"
 # Expected: DRIFT_EVENT, SCHEMA_SNAPSHOT, VALIDATED_DDL all present
 
 # A4 — Stale column absence counts incrementing
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT table_name, column_name, status FROM column_presence_log
       WHERE column_name IN ('internal_notes','legacy_crm_id','timezone_deprecated','temp_password_flag')
       ORDER BY table_name, column_name;"
@@ -607,7 +598,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 **Verify:**
 ```bash
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT column_name, data_type, character_maximum_length
       FROM information_schema.columns
       WHERE table_name = 'tenants' AND column_name = 'website_url';"
@@ -696,19 +687,19 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 ### Sub-phase B1 Assertions
 
 ```bash
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT column_name, data_type FROM information_schema.columns
       WHERE table_name = 'tenants' AND column_name IN ('website_url','employee_count')
       ORDER BY column_name;"
 # Expected: employee_count = bigint, website_url = character varying (payload 35 widens it)
 
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT column_name, data_type FROM information_schema.columns
       WHERE table_name = 'users' AND column_name IN ('email','login_count')
       ORDER BY column_name;"
 # Expected: email = character varying, login_count = bigint
 
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT drift_type, llm_generated FROM schema_migration_log
       WHERE drift_type = 'TYPE_WIDENING';"
 # Expected: 2 rows, all llm_generated = f
@@ -951,7 +942,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 **After this payload — record `rag_context_used` from schema_migration_log:**
 ```bash
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT rag_context_used FROM schema_migration_log
       WHERE ddl_statement LIKE '%metadata%'
       ORDER BY applied_at DESC LIMIT 1;"
@@ -1106,7 +1097,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ```bash
 # B1 — Type widenings applied
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT column_name, data_type FROM information_schema.columns
       WHERE table_name IN ('tenants','users')
       AND column_name IN ('website_url','employee_count','email','login_count')
@@ -1114,14 +1105,14 @@ docker compose exec -T db psql -U postgres -d etl_db \
 # Expected: employee_count and login_count = bigint; website_url and email = character varying
 
 # B2 — All absent columns now exist
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT column_name FROM information_schema.columns
       WHERE table_name = 'tenants'
       AND column_name IN ('stripe_customer_id','trial_ends_at','metadata')
       ORDER BY column_name;"
 # Expected: 3 rows
 
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT column_name FROM information_schema.columns
       WHERE table_name = 'users'
       AND column_name IN ('avatar_url','last_ip_address','mfa_enabled','preferences')
@@ -1129,20 +1120,20 @@ docker compose exec -T db psql -U postgres -d etl_db \
 # Expected: 4 rows
 
 # B3 — LLM generated entries
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT table_name, ddl_statement, llm_generated FROM schema_migration_log
       WHERE llm_generated = true ORDER BY applied_at;"
 # Expected: entries for metadata, properties, preferences, plan_features (APPLIED), and the
 # proposals for amount_due and plan_amount (PENDING_REVIEW, not executed)
 
 # B4 — PENDING_REVIEW entries
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT table_name, ddl_statement, status FROM schema_migration_log
       WHERE status = 'PENDING_REVIEW';"
 # Expected: 2 rows
 
 # B5 — RAG context non-empty on LLM calls
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT table_name, ddl_statement,
              rag_context_used IS NOT NULL AS has_rag_context
       FROM schema_migration_log
@@ -1151,7 +1142,7 @@ docker compose exec -T db psql -U postgres -d etl_db \
 # Expected: all 6 LLM entries have has_rag_context = true
 
 # B6 — Stale absence counts after Phase B
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT table_name, column_name, status FROM column_presence_log
       WHERE column_name IN ('internal_notes','legacy_crm_id','timezone_deprecated','temp_password_flag')
       ORDER BY table_name, column_name;"
@@ -1244,7 +1235,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 **Verify:**
 ```bash
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT target_table, failure_reason, retry_count, pg_error_message
       FROM dlq_ingestion_failures
       ORDER BY failed_at DESC LIMIT 1;"
@@ -1396,7 +1387,7 @@ done
 
 ```bash
 # C1 — All 10 new columns exist exactly once in subscriptions
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT column_name FROM information_schema.columns
       WHERE table_name = 'subscriptions'
       AND column_name IN (
@@ -1408,7 +1399,7 @@ docker compose exec -T db psql -U postgres -d etl_db \
 # Expected: all 10 present
 
 # C2 — No duplicate DDL entries for any of the 10 columns
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT ddl_statement, COUNT(*) as cnt
       FROM schema_migration_log
       WHERE table_name = 'subscriptions'
@@ -1421,12 +1412,12 @@ docker compose exec -T db psql -U postgres -d etl_db \
 # Check /tmp/concurrent_*.json — all should have terminal_status SUCCESS
 
 # C4 — All 10 rows inserted into subscriptions (ids 6-15)
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT id FROM subscriptions WHERE id BETWEEN 6 AND 15 ORDER BY id;"
 # Expected: 10 rows
 
 # C5 — DDL applied_at ordering shows serialization
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT ddl_statement, applied_at
       FROM schema_migration_log
       WHERE table_name = 'subscriptions'
@@ -1435,7 +1426,7 @@ docker compose exec -T db psql -U postgres -d etl_db \
 # Each DDL entry should have a distinct applied_at — confirms FCFS serialization
 
 # C6 — Duplicate email DLQ record (from payload 36)
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT target_table, failure_reason, retry_count
       FROM dlq_ingestion_failures;"
 # Expected: 1 row, retry_count = 0
@@ -1552,7 +1543,7 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ```bash
 # D1 — Stale column flags fired
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT table_name, column_name, status
       FROM column_presence_log
       WHERE column_name IN ('internal_notes','legacy_crm_id','timezone_deprecated','temp_password_flag')
@@ -1561,7 +1552,7 @@ docker compose exec -T db psql -U postgres -d etl_db \
 # If not all flagged — record actual absence counts for each column
 
 # D2 — Semantic graph quality
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT source_table, source_column, related_table, related_column,
              relationship_type, confidence
       FROM vector_semantic_graph
@@ -1576,22 +1567,22 @@ docker compose exec -T db psql -U postgres -d etl_db \
 # - ZERO self-referential hints (source_table = related_table)
 
 # D3 — No self-referential hints (Bug 2 fix verification)
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT COUNT(*) FROM vector_semantic_graph
       WHERE source_table = related_table;"
 # Expected: 0
 
 # D4 — Full system table state
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT COUNT(*) FROM schema_migration_log;"
 
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT COUNT(*) FROM vector_drift_memory;"
 
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT COUNT(*) FROM dlq_ingestion_failures;"
 
-docker compose exec -T db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_stress \
   -c "SELECT record_type, COUNT(*) FROM vector_drift_memory GROUP BY record_type ORDER BY record_type;"
 ```
 
@@ -1599,34 +1590,18 @@ docker compose exec -T db psql -U postgres -d etl_db \
 
 ## Stop Log Capture
 
-After all assertions are complete, stop the background log processes:
+Stop the worker and the API that step 2 started (`kill %2 %1`), then extract warnings and errors:
 
 ```bash
-# Kill background log capture
-kill %1 %2 2>/dev/null
-# Or find and kill by process name
-pkill -f "docker compose logs"
-```
-
-Extract warnings and errors from captured logs:
-
-```bash
-# App container errors and warnings
-grep -iE "error|warning|exception|traceback|429|failed" logs/stress_app.log \
+grep -iE "error|warning|exception|traceback|429|failed" logs/stress_app.log logs/stress_worker.log \
   > logs/stress_app_warnings.log
-echo "App warnings/errors: $(wc -l < logs/stress_app_warnings.log) lines"
-
-# DB container errors and warnings
-grep -iE "error|warning|fatal|lock|deadlock" logs/stress_db.log \
-  > logs/stress_db_warnings.log
-echo "DB warnings/errors: $(wc -l < logs/stress_db_warnings.log) lines"
 ```
 
 ---
 
 ## Report Structure
 
-Write to `reports/latest_scenario_report.md`. Sections in order:
+Write to `docs/testing/stress-test-results.md`. Sections in order:
 
 **1. Run Summary**
 - Date and time of run
@@ -1669,49 +1644,5 @@ All `dlq_ingestion_failures` entries with failure reason, retry count, and pg er
 **9. Stale Column Log**
 `column_presence_log` final state for all 4 stale columns — absence count and status.
 
-**10. Docker Warning Log**
-All lines from `logs/stress_app_warnings.log` and `logs/stress_db_warnings.log`.
-
----
-
-## Handoff Entry Template
-
-Show to developer for approval before writing to `HANDOFF.md`:
-
-```markdown
-## Handoff Entry 14
-**Date:** YYYY-MM-DD
-**Agent Platform:** [Platform]
-**Account Used:** [Account]
-**Task Completed:** SaaS Stress Test — All 4 Phases
-**Status:** COMPLETE | STOPPED AT PAYLOAD N
-
-### Files Created
-- `reports/latest_scenario_report.md` — full stress test report
-- `logs/stress_app.log` — full app container log for test duration
-- `logs/stress_db.log` — full DB container log for test duration
-- `logs/stress_app_warnings.log` — extracted errors and warnings from app
-- `logs/stress_db_warnings.log` — extracted errors and warnings from DB
-
-### Files Modified
-- `.env` — STALE_COLUMN_THRESHOLD changed from 100 to 20 for test run
-
-### Current Module State
-[Phase summary table from report]
-
-### Decisions Made (Deviations from AGENT.md)
-None — stress test execution only.
-
-### Blockers / Unresolved Questions
-[Any FAIL payloads with detail]
-[Stale flag status — fired or not, actual counts]
-[Semantic graph hits vs misses]
-[Any 429 rate limit events]
-[2 PENDING_REVIEW entries in schema_migration_log — await developer manual approval]
-
-### Next Task
-Awaiting developer instruction.
-Suggested: restore STALE_COLUMN_THRESHOLD to 100 in .env,
-reject the PENDING_REVIEW proposals in schema_migration_log if unwanted (they cannot be approved yet),
-review semantic graph FK hints for accuracy.
-```
+**10. Warning Log**
+All lines from `logs/stress_app_warnings.log`.

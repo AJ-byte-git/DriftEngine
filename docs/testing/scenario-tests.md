@@ -1,8 +1,11 @@
 # SCENARIO_TESTS.md — Live Scenario Automation Guide
 ## Autonomous Schema Drift & ETL Migration Engine
 
-> Agent-executable end-to-end scenario tests against the live Docker stack.
-> Run AFTER all 4 pytest layers pass. Docker stack must be running before starting.
+> End-to-end scenarios against a live API and worker, sent by hand. They call the LLM providers.
+> Run them after the test suite passes. PostgreSQL and Redis run in Docker, the API and the worker on
+> the host (`docs/setup/setup.md`). The `app` and `worker` images have never been run.
+> They write to `etl_db`: to keep it clean, start both processes with another database in
+> `POSTGRES_DSN` and another Redis DB in `REDIS_URL`, and use that database below.
 > Stop on first failure. Report. Wait for developer instruction before continuing.
 > Do not clean up test data after runs — leave all DB state for manual inspection.
 
@@ -21,7 +24,6 @@
 - [Scenario 6 — Cross-Table Bootstrap and FK Hint](#scenario-6--cross-table-bootstrap-and-fk-hint)
 - [Scenario 7 — Full Audit Trail Verification](#scenario-7--full-audit-trail-verification)
 - [Report Format](#report-format)
-- [Handoff Entry Template](#handoff-entry-template)
 
 ---
 
@@ -30,21 +32,15 @@
 Run every check in this section before executing any scenario.
 If any check fails — stop, do not run scenarios, report the failure immediately.
 
-### Check 1 — Docker stack is up and healthy
+### Check 1 — Databases, API and worker are up
 
 ```bash
-docker compose ps
+docker compose -p driftengine ps db redis          # both healthy
+uvicorn app.main:app --port 8000                   # terminal 1
+python -m app.workers.worker_manager               # terminal 2
 ```
 
-**Pass condition:** Both `db` and `app` services show status `running` or `healthy`.
-If either shows `exited`, `starting`, or `unhealthy`:
-
-```bash
-docker compose logs app worker --tail=50
-docker compose logs db --tail=30
-```
-
-Paste logs to developer session. Do not proceed.
+**Pass condition:** both containers are `healthy`, and the worker logs `worker manager: 4 workers running`.
 
 ### Check 2 — FastAPI health endpoint
 
@@ -58,24 +54,23 @@ If connection refused or non-200 — paste output to developer session. Do not p
 ### Check 3 — Database reachable and system tables exist
 
 ```bash
-docker compose exec db psql -U postgres -d etl_db -c "\dt"
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db -c "\dt"
 ```
 
-**Pass condition:** Output lists all 6 system tables:
+**Pass condition:** Output lists all 7 system tables:
 - `schema_migration_log`
 - `dlq_ingestion_failures`
 - `column_presence_log`
 - `vector_drift_memory`
 - `vector_semantic_graph`
-- `column_presence_log`
+- `ingestion_jobs`
+- `ingestion_job_writes`
 
 If any table is missing — metadata bootstrap did not run on startup.
-Restart the app container and check again:
+Restart the API and check again:
 
 ```bash
-docker compose restart app worker
-sleep 5
-docker compose exec db psql -U postgres -d etl_db -c "\dt"
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db -c "\dt"
 ```
 
 If tables still missing — paste output to developer session. Do not proceed.
@@ -83,7 +78,7 @@ If tables still missing — paste output to developer session. Do not proceed.
 ### Check 4 — pgvector extension active
 
 ```bash
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';"
 ```
 
@@ -93,7 +88,7 @@ If no rows — paste to developer session. Do not proceed.
 ### Check 5 — No leftover test tables from a previous run
 
 ```bash
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('orders','customers');"
 ```
 
@@ -108,10 +103,10 @@ docker compose exec db psql -U postgres -d etl_db \
 Gemini `gemini-embedding-001` is the only embedding provider (no local fallback).
 Confirm it is reachable before running scenarios — MemoryAgent depends on it for every pgvector write.
 
-### Check 6 — Gemini embedding reachable from container
+### Check 6 — Gemini embedding reachable
 
 ```bash
-docker compose exec app python -c "
+.venv/bin/python -c "
 import asyncio
 from app.semantic.embeddings import embed
 
@@ -154,7 +149,7 @@ After each scenario:
 
 **Do not skip a failed scenario and continue to the next one.**
 
-Record results as you go — you will need them for the report and HANDOFF entry at the end.
+Record results as you go — you will need them for the report at the end.
 
 ---
 
@@ -194,18 +189,18 @@ Run each query and record the output:
 
 ```bash
 # V1 — Table was created and columns exist
-docker compose exec db psql -U postgres -d etl_db -c "\d orders"
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db -c "\d orders"
 ```
 
 ```bash
 # V2 — Data was inserted
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT * FROM orders;"
 ```
 
 ```bash
 # V3 — DDL audit log entries
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT table_name, ddl_statement, drift_type, llm_generated, semantic_note
       FROM schema_migration_log
       ORDER BY applied_at;"
@@ -213,7 +208,7 @@ docker compose exec db psql -U postgres -d etl_db \
 
 ```bash
 # V4 — pgvector memory written
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT record_type, content FROM vector_drift_memory ORDER BY created_at;"
 ```
 
@@ -224,12 +219,12 @@ docker compose exec db psql -U postgres -d etl_db \
 | 1.1 | HTTP response is SUCCESS | Step 1 output | `terminal_status == "SUCCESS"` |
 | 1.2 | `orders` table exists | V1 output | Table definition printed, no error |
 | 1.3 | `order_id` column type is `BIGINT` | V1 output | `order_id bigint` in column list |
-| 1.4 | `amount` column type is `NUMERIC(18,4)` | V1 output | `amount numeric(18,4)` in column list |
+| 1.4 | `amount` column type is `DOUBLE PRECISION`: the name does not end in `_amount`, so the value decides | V1 output | `amount double precision` in column list |
 | 1.5 | `customer_id` column type is `BIGINT` | V1 output | `customer_id bigint` in column list |
 | 1.6 | Row with `order_id=1001` exists in `orders` | V2 output | One row, correct values |
 | 1.7 | 3 entries in `schema_migration_log` | V3 output | 3 rows, one per column added |
 | 1.8 | `llm_generated` is false for all 3 entries | V3 output | All 3 rows have `llm_generated = f` |
-| 1.9 | `semantic_note` contains Layer 1 mention | V3 output | At least one row has non-null `semantic_note` referencing `_id` or `_amount` pattern |
+| 1.9 | `semantic_note` is NULL: the semantic layer does not run for scalars | V3 output | All 3 rows have an empty `semantic_note` |
 | 1.10 | `vector_drift_memory` has entries | V4 output | At least 3 `DRIFT_EVENT` rows + 1 `SCHEMA_SNAPSHOT` row |
 
 **If any assertion fails:** Record which assertion number failed and what the actual output was. Write report. Stop. Paste to developer session.
@@ -270,19 +265,19 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ```bash
 # V1 — Row count increased to 2
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT COUNT(*) FROM orders;"
 ```
 
 ```bash
 # V2 — No new schema_migration_log entries since Scenario 1
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT COUNT(*) FROM schema_migration_log;"
 ```
 
 ```bash
 # V3 — Both rows present
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT order_id, amount, customer_id FROM orders ORDER BY order_id;"
 ```
 
@@ -335,18 +330,18 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ```bash
 # V1 — New columns added with correct types
-docker compose exec db psql -U postgres -d etl_db -c "\d orders"
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db -c "\d orders"
 ```
 
 ```bash
 # V2 — Row 1003 inserted with new field values
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT order_id, discount_code, shipped_at FROM orders WHERE order_id = 1003;"
 ```
 
 ```bash
 # V3 — Two new schema_migration_log entries (one per new column)
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT ddl_statement, drift_type, llm_generated, semantic_note
       FROM schema_migration_log
       WHERE ddl_statement LIKE '%discount_code%'
@@ -356,7 +351,7 @@ docker compose exec db psql -U postgres -d etl_db \
 
 ```bash
 # V4 — schema_migration_log total is now 5
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT COUNT(*) FROM schema_migration_log;"
 ```
 
@@ -370,7 +365,7 @@ docker compose exec db psql -U postgres -d etl_db \
 | 3.4 | Row 1003 has correct `discount_code` value | V2 output | `SUMMER10` in result |
 | 3.5 | Row 1003 has non-null `shipped_at` | V2 output | Timestamp value present, not null |
 | 3.6 | `llm_generated` false for both new columns | V3 output | Both new entries have `llm_generated = f` |
-| 3.7 | `semantic_note` on `shipped_at` entry mentions Layer 1 | V3 output | Non-null `semantic_note` on `shipped_at` row referencing `_at` pattern |
+| 3.7 | `semantic_note` is NULL on the `shipped_at` entry | V3 output | Empty `semantic_note`; the type `TIMESTAMPTZ` shows that Layer 1 was applied |
 | 3.8 | Total `schema_migration_log` count is 5 | V4 output | `count = 5` |
 
 **If any assertion fails:** Record failure. Write report. Stop. Paste to developer session.
@@ -417,18 +412,18 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ```bash
 # V1 — JSONB column added
-docker compose exec db psql -U postgres -d etl_db -c "\d orders"
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db -c "\d orders"
 ```
 
 ```bash
 # V2 — JSONB data stored correctly
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT order_id, shipping_updates FROM orders WHERE order_id = 1004;"
 ```
 
 ```bash
 # V3 — schema_migration_log entry with llm_generated true
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT ddl_statement, drift_type, llm_generated, rag_context_used, semantic_note
       FROM schema_migration_log
       WHERE ddl_statement LIKE '%shipping_updates%';"
@@ -436,7 +431,7 @@ docker compose exec db psql -U postgres -d etl_db \
 
 ```bash
 # V4 — VALIDATED_DDL record in vector_drift_memory
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT record_type, content FROM vector_drift_memory
       WHERE content LIKE '%shipping_updates%'
       ORDER BY created_at;"
@@ -458,7 +453,7 @@ docker compose exec db psql -U postgres -d etl_db \
 
 **Specific failure: Groq 429:**
 ```bash
-docker compose logs app worker --tail=30 | grep -i "429\|rate.limit\|groq"
+grep -i "429\|rate.limit\|groq" <the worker's log>
 ```
 If 429 seen — wait 60 seconds, retry Step 1 once. If still failing — report to developer session.
 
@@ -466,7 +461,7 @@ If 429 seen — wait 60 seconds, retry Step 1 once. If still failing — report 
 
 ## Scenario 5 — Type Conflict DLQ
 
-**What this tests:** `amount` column exists as `NUMERIC(18,4)`. Incoming payload sends `"amount": "pending"` — a string. Inspector detects `TYPE_CONFLICT`. SemanticAgent + LLM run. `requires_human_review: True`. The proposal is logged as `PENDING_REVIEW` and not executed. Payload routed to `dlq_ingestion_failures`. Row NOT inserted into `orders`, and the columns of `orders` do not change.
+**What this tests:** `amount` column exists as `DOUBLE PRECISION`. Incoming payload sends `"amount": "pending"` — a string. Inspector detects `TYPE_CONFLICT`. SemanticAgent + LLM run. `requires_human_review: True`. The proposal is logged as `PENDING_REVIEW` and not executed. Payload routed to `dlq_ingestion_failures`. Row NOT inserted into `orders`, and the columns of `orders` do not change.
 
 **Expected terminal status:** `DLQ`. (If the LLM's proposal fails validation, the status is still `DLQ` and the payload is dead-lettered, but no `PENDING_REVIEW` entry is logged and `terminal_reason` says `Validation failed`. Send the payload again to get a proposal.)
 **Manual verification required after this scenario** — DLQ records need human review per design.
@@ -491,14 +486,14 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 **Expected HTTP response:**
 ```json
-{"terminal_status": "DLQ", "terminal_reason": "TYPE_CONFLICT: amount is numeric, got TEXT. The proposed change is waiting for review; nothing was executed."}
+{"terminal_status": "DLQ", "terminal_reason": "TYPE_CONFLICT: amount is double precision, got TEXT. The proposed change is waiting for review; nothing was executed."}
 ```
 
 ### Step 2 — DB Verification
 
 ```bash
 # V1 — Payload is in DLQ
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT target_table, failure_reason, retry_count, resolved,
              raw_payload->>'order_id' AS order_id
       FROM dlq_ingestion_failures
@@ -508,13 +503,13 @@ docker compose exec db psql -U postgres -d etl_db \
 
 ```bash
 # V2 — Row 1005 was NOT inserted into orders
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT COUNT(*) FROM orders WHERE order_id = 1005;"
 ```
 
 ```bash
 # V3 — schema_migration_log has PENDING_REVIEW entry
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT ddl_statement, status, reviewed_by
       FROM schema_migration_log
       WHERE status = 'PENDING_REVIEW'
@@ -524,7 +519,7 @@ docker compose exec db psql -U postgres -d etl_db \
 
 ```bash
 # V4 — DLQ_RECORD in vector_drift_memory
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT record_type, content FROM vector_drift_memory
       WHERE record_type = 'DLQ_RECORD'
       ORDER BY created_at DESC
@@ -544,6 +539,8 @@ docker compose exec db psql -U postgres -d etl_db \
 
 **This scenario requires manual verification by developer after the test run.**
 Note in report: "Scenario 5 — DLQ record present. Manual review of `dlq_ingestion_failures` required before `amount` conflict can be resolved."
+
+To resolve it: `driftengine migrations list`, then `driftengine migrations approve <id> --reviewer <name>`, which changes the column, or `reject`. The dead-lettered payload is not replayed: send it again, then `driftengine dlq resolve <id> --reviewer <name>`.
 
 **If any assertion fails:** Record failure. Write report. Stop. Paste to developer session.
 
@@ -583,18 +580,18 @@ curl -s -X POST http://localhost:8000/ingest/sync \
 
 ```bash
 # V1 — customers table created with correct column types
-docker compose exec db psql -U postgres -d etl_db -c "\d customers"
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db -c "\d customers"
 ```
 
 ```bash
 # V2 — Row inserted
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT * FROM customers;"
 ```
 
 ```bash
 # V3 — schema_migration_log entries for customers table
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT ddl_statement, llm_generated, semantic_note
       FROM schema_migration_log
       WHERE table_name = 'customers'
@@ -603,7 +600,7 @@ docker compose exec db psql -U postgres -d etl_db \
 
 ```bash
 # V4 — Cross-table FK hint in vector_semantic_graph
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT source_table, source_column, related_table, related_column,
              relationship_type, confidence
       FROM vector_semantic_graph
@@ -641,7 +638,7 @@ docker compose exec db psql -U postgres -d etl_db \
 ### Step 1 — Full schema_migration_log
 
 ```bash
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT applied_at, table_name, drift_type, llm_generated, status
       FROM schema_migration_log
       ORDER BY applied_at;"
@@ -650,7 +647,7 @@ docker compose exec db psql -U postgres -d etl_db \
 ### Step 2 — Full vector_drift_memory
 
 ```bash
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT record_type, content, created_at
       FROM vector_drift_memory
       ORDER BY created_at;"
@@ -659,7 +656,7 @@ docker compose exec db psql -U postgres -d etl_db \
 ### Step 3 — DLQ state
 
 ```bash
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT id, failed_at, target_table, failure_reason, retry_count, resolved
       FROM dlq_ingestion_failures
       ORDER BY failed_at;"
@@ -668,7 +665,7 @@ docker compose exec db psql -U postgres -d etl_db \
 ### Step 4 — vector_semantic_graph state
 
 ```bash
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT source_table, source_column, related_table, related_column,
              relationship_type, confidence
       FROM vector_semantic_graph
@@ -678,7 +675,7 @@ docker compose exec db psql -U postgres -d etl_db \
 ### Step 5 — Column presence log
 
 ```bash
-docker compose exec db psql -U postgres -d etl_db \
+docker compose -p driftengine exec -T db psql -U etl_user -d etl_db \
   -c "SELECT table_name, column_name, last_seen_at, status
       FROM column_presence_log
       ORDER BY table_name, column_name;"
@@ -705,7 +702,7 @@ After all scenarios complete (or after a stop-on-failure), write the report to `
 ```markdown
 # Scenario Test Report
 **Date:** YYYY-MM-DD HH:MM
-**Stack state at run start:** db [healthy/unhealthy] | app [healthy/unhealthy]
+**State at run start:** db, redis, API, worker [up/down]
 **Gemini embedding pre-flight:** PASS | FAIL (with model and vector length)
 **Total scenarios run:** X / 7
 **Overall result:** ALL PASS | STOPPED AT SCENARIO N
@@ -745,53 +742,4 @@ After all scenarios complete (or after a stop-on-failure), write the report to `
 - [ ] Scenario 5: Review `dlq_ingestion_failures` record for `orders.amount` type conflict
 - [ ] Scenario 6 (if warning): Review FK hint confidence — actual value: [N]
 - [ ] [Any other flags]
-```
-
----
-
-## Handoff Entry Template
-
-After writing the report, prepare this HANDOFF entry and show it to the developer for approval before writing to `HANDOFF.md`:
-
-```markdown
-## Handoff Entry 13
-**Date:** YYYY-MM-DD
-**Agent Platform:** [Platform]
-**Account Used:** [Account]
-**Task Completed:** Live Scenario Testing — All 7 Scenarios
-**Status:** COMPLETE | STOPPED AT SCENARIO N
-
----
-
-### Files Created
-- `reports/latest_scenario_report.md` — full scenario test report
-
-### Files Modified
-- None
-
-### Current Module State
-[Paste the Scenario Results table from the report]
-
-### Decisions Made (Deviations from AGENT.md)
-None — scenario test execution only.
-
-### Tests Written
-None — scenarios executed against live stack, not pytest.
-
-### Tests NOT Yet Written
-None — all pytest layers already complete (307/307).
-
-### Open GraphState Fields
-None.
-
-### Blockers / Unresolved Questions
-[List any FAIL or WARN scenarios with the exact assertion that failed]
-[Scenario 5 DLQ manual review always goes here]
-
-### Next Task
-**Docker hardening and production readiness — or bug fix as instructed by developer**
-[If all scenarios passed]: System is fully validated end-to-end. Awaiting developer
-instruction on next development phase.
-[If stopped on failure]: Awaiting developer bug fix instruction before resuming
-scenario N+1 through 7.
 ```
