@@ -1,8 +1,11 @@
 # DASHBOARD.md — Database Control Panel
 ## Autonomous Schema Drift & ETL Migration Engine
 
-> Agent development guide for the React + Vite dashboard.
-> Same repository as the main system. Read AGENT.md and HANDOFF.md before starting.
+> Development guide for the first version of the React + Vite dashboard. The checklists at the end are
+> done and kept as a record. Since then the redesign (`docs/extended-features/dashboard-spec.md`) added the
+> Pipeline, Job Queue and Review Queue pages; approving a type change in the Review Queue runs it, and
+> `POST /dashboard/analysis` accepts only `application/json`. The endpoint descriptions here still apply.
+> Same repository as the main system.
 > Dashboard runs on localhost:9999 directly on the developer machine — no Docker container.
 > FastAPI backend runs on localhost:8000 as before.
 
@@ -106,8 +109,8 @@ File: `scripts/bootstrap_dashboard_db.sql`
 
 ```sql
 -- Dashboard DB Bootstrap
--- Run once manually: docker compose exec -T db psql -U postgres -c "CREATE DATABASE dashboard_db;"
--- Then: docker compose exec -T db psql -U postgres -d dashboard_db < scripts/bootstrap_dashboard_db.sql
+-- Run once manually: docker compose exec -T db psql -U etl_user -d etl_db -c "CREATE DATABASE dashboard_db;"
+-- Then: docker compose exec -T db psql -U etl_user -d dashboard_db < scripts/bootstrap_dashboard_db.sql
 
 CREATE TABLE IF NOT EXISTS analysis_sessions (
     id                  BIGSERIAL PRIMARY KEY,
@@ -126,10 +129,10 @@ CREATE INDEX IF NOT EXISTS idx_analysis_sessions_triggered_at
 **How to run:**
 ```bash
 # Step 1 — create the database
-docker compose exec -T db psql -U postgres -c "CREATE DATABASE dashboard_db;"
+docker compose exec -T db psql -U etl_user -d etl_db -c "CREATE DATABASE dashboard_db;"
 
 # Step 2 — bootstrap the table
-docker compose exec -T db psql -U postgres -d dashboard_db \
+docker compose exec -T db psql -U etl_user -d dashboard_db \
   < scripts/bootstrap_dashboard_db.sql
 ```
 
@@ -152,7 +155,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:9999"],
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["*"],
 )
 ```
@@ -172,7 +175,7 @@ New file. All dashboard endpoints live here. Uses the existing connection pool f
 
 ## Dashboard API Contracts
 
-All endpoints are prefixed `/dashboard`. All return JSON. All are GET except `/dashboard/analysis` which is POST.
+All endpoints are prefixed `/dashboard`. All return JSON. All are GET except `POST /dashboard/analysis` and the two reviews: `PATCH /dashboard/migration/{id}/review` (`{"action": "approve" | "reject", "reviewer_name": "..."}`) and `PATCH /dashboard/dlq/{id}/resolve`.
 
 ---
 
@@ -242,7 +245,7 @@ Lists user tables in the selected database.
 }
 ```
 
-Query `information_schema.tables` where `table_schema = 'public'` and `table_type = 'BASE TABLE'`. Exclude system tables: `schema_migration_log`, `dlq_ingestion_failures`, `column_presence_log`, `vector_drift_memory`, `vector_semantic_graph`, `analysis_sessions`.
+Query `information_schema.tables` where `table_schema = 'public'` and `table_type = 'BASE TABLE'`. Exclude system tables: `schema_migration_log`, `dlq_ingestion_failures`, `column_presence_log`, `vector_drift_memory`, `vector_semantic_graph`, `analysis_sessions`, `ingestion_jobs`, `ingestion_job_writes`.
 
 ---
 
@@ -732,7 +735,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:9999"],
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["*"],
 )
 ```

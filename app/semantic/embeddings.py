@@ -111,6 +111,8 @@ async def _embed_gemini(text: str) -> list[float]:
             content=text,
             task_type="RETRIEVAL_DOCUMENT",
             output_dimensionality=768,
+            # No retry in the SDK: @retry above does that.
+            request_options={"timeout": settings.embedding_timeout_s, "retry": None},
         ),
     )
     vector: list[float] = result["embedding"]

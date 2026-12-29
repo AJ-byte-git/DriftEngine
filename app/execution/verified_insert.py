@@ -23,6 +23,7 @@ import psycopg
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 
+from app.db import job_writes
 from app.execution.insert_builder import InsertStatement
 from app.execution.query_runner import InsertExecutionError, execute_insert
 from app.inspector.column_fit import BOOLEAN_TEXT, has_sub_microseconds
@@ -43,11 +44,15 @@ _BPCHAR_OID = 1042
 
 
 async def execute_verified_insert(
-    stmt: InsertStatement, table_name: str, payload: dict, conn: AsyncConnection
+    stmt: InsertStatement, table_name: str, payload: dict, conn: AsyncConnection,
+    job_id: str | None = None,
 ) -> int:
     """Run *stmt* and return the new row id, if the row holds every payload value.
 
+    The row and the marker that *job_id* has stored its payload are kept together.
+
     Raises:
+        JobAlreadyWrittenError: an earlier run of the job stored it; the row is rolled back.
         ValueNotKeptError: a value was not stored exactly; the row is rolled back.
         InsertExecutionError: the INSERT failed, or the row could not be read.
     """
@@ -61,6 +66,11 @@ async def execute_verified_insert(
             )
             logger.warning("execute_verified_insert: rolling back id=%s — %s", row_id, message)
             raise ValueNotKeptError(message, stmt.sql)
+        try:
+            await job_writes.record(job_id, "SUCCESS", str(row_id), conn)
+        except psycopg.Error as exc:
+            message = f"Could not record that the job was written: {type(exc).__name__}"
+            raise InsertExecutionError(message=message, pg_error_message=message) from exc
     return row_id
 
 

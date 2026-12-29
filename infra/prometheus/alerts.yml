@@ -1,0 +1,22 @@
+# Alert rules, loaded by prometheus.yml (rule_files).  There is no Alertmanager in this
+# stack: a firing alert shows on the Prometheus page /alerts and as the ALERTS metric.
+
+groups:
+  - name: driftengine
+    rules:
+      # A payload that could be stored neither in its table nor in dlq_ingestion_failures.
+      #
+      # No rate() or increase(): the series appears with its first failure, already at 1,
+      # and both functions would miss that one.  So the alert fires until the worker
+      # restarts, which resets the counter.
+      - alert: DeadLetterWriteFailed
+        expr: sum by (table, failure_reason) (dlq_write_failures_total) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "A dead letter for table {{ $labels.table }} could not be written"
+          description: >-
+            {{ $value }} payload(s) for {{ $labels.table }} ({{ $labels.failure_reason }}) are
+            in neither the table nor dlq_ingestion_failures since the worker started. The
+            worker log has a CRITICAL line for each; ingestion_jobs.raw_payload has the
+            payload of the job whose terminal_reason starts with DLQ_WRITE_FAILED.

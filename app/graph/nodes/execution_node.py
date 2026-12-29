@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 async def _hold_for_review(
     state: GraphState, proposals: list[DDLProposal], semantic_note: str | None
 ) -> GraphState:
-    """Record *proposals* as PENDING_REVIEW and dead-letter the payload.  Never raises."""
+    """Record *proposals* as PENDING_REVIEW and dead-letter the payload."""
     outcome = "The proposed change is waiting for review"
     try:
         async with get_connection() as conn:
@@ -68,7 +68,7 @@ async def _hold_for_review(
         "execution_error": None,
         **await dead_letter(
             state["target_table"], state["payload"], "TYPE_CONFLICT",
-            state["drift_report"].conflict_reason(outcome),
+            state["drift_report"].conflict_reason(outcome), state.get("job_id"),
         ),
     }
 
@@ -178,7 +178,7 @@ async def execution_node(state: GraphState) -> GraphState:
         # ── Step 3: Execute INSERT ─────────────────────────────────────────────
         try:
             inserted_id = await execute_verified_insert(
-                insert_stmt, target_table, payload, conn
+                insert_stmt, target_table, payload, conn, state.get("job_id")
             )
             logger.info(
                 "execution_node: INSERT success — table=%s id=%s",

@@ -7,10 +7,10 @@ Reads from state : drift_report, target_table, payload
 Writes to state  : semantic_context
 
 Invocation condition (from AGENT.md):
-  Runs when drift_report contains NEW_NESTED or TYPE_CONFLICT items,
-  OR when Layer 1 produces any override for a NEW_SCALAR item.
-  For pure NEW_SCALAR / TYPE_WIDENING with no Layer 1 overrides → skipped,
-  semantic_context remains None.
+  Runs when drift_report contains NEW_NESTED or TYPE_CONFLICT items.  The router
+  (route_after_inspector) sends nothing else here.  Pure NEW_SCALAR / TYPE_WIDENING
+  drift needs no LLM, so it needs no RAG examples either: ddl_node applies the Layer 1
+  name rules itself, and semantic_context remains None.
 
 Orchestration:
   1. Check if semantic layer should run (invocation condition).
@@ -28,7 +28,6 @@ from app.db.connection import get_connection
 from app.graph.state import GraphState
 from app.inspector.drift import DriftType
 from app.semantic.embeddings import EmbeddingCircuitOpenError, EmbeddingUnavailableError
-from app.semantic.naming_conventions import apply_layer1
 from app.semantic.rag_retriever import SemanticContext, build_semantic_context
 
 logger = logging.getLogger(__name__)
@@ -50,27 +49,14 @@ async def semantic_node(state: GraphState) -> GraphState:
         for item in drift_report.drift_items
     )
 
-    # Also run if Layer 1 produces any override for a NEW_SCALAR item.
-    # Pass the actual payload value so value-aware rules work correctly
-    # (e.g. _id → BIGINT only when value is int, not a string token).
-    payload = state.get("payload", {})
-    has_layer1_override = any(
-        apply_layer1(item.column_name, item.drift_type, payload.get(item.column_name)) is not None
-        for item in drift_report.drift_items
-        if item.drift_type == DriftType.NEW_SCALAR
-    )
-
-    if not has_complex and not has_layer1_override:
+    if not has_complex:
         logger.info(
-            "semantic_node: no complex drift and no Layer 1 overrides — skipping "
+            "semantic_node: no NEW_NESTED or TYPE_CONFLICT — skipping "
             "(semantic_context remains None)"
         )
         return state
 
-    logger.info(
-        "semantic_node: running for table=%s (complex=%s, layer1=%s)",
-        target_table, has_complex, has_layer1_override,
-    )
+    logger.info("semantic_node: running for table=%s", target_table)
 
     # ── Build semantic context ────────────────────────────────────────────────
     try:
@@ -79,7 +65,7 @@ async def semantic_node(state: GraphState) -> GraphState:
                 drift_report=drift_report,
                 target_table=target_table,
                 db_conn=conn,
-                payload=payload,
+                payload=state.get("payload", {}),
             )
     except EmbeddingCircuitOpenError as exc:
         # Defensive: rag_retriever normally absorbs this and reports circuit_open.

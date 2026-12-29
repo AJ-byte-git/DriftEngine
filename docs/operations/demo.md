@@ -34,7 +34,8 @@ payloads over a REST webhook and autonomously:
 | SQL validation | **pglast** | AST-based SQL parser — validates every DDL before execution |
 | Dashboard frontend | **React 18 + Vite + TypeScript** | Live monitoring, review queue, payload testing |
 | Styling | **Tailwind CSS** | Dashboard UI |
-| Containerisation | **Docker Compose** | PostgreSQL + FastAPI, single-command startup |
+| Queue | **Redis Streams** | Jobs from the API to the worker process |
+| Containerisation | **Docker Compose** | PostgreSQL and Redis; the API and the worker run on the host |
 
 ### The 7-Node Agent Graph
 
@@ -591,7 +592,8 @@ in a single HTTP call — no manual `ALTER TABLE` required.
 **What it demonstrates:** The system detects a type conflict and the LLM generates a
 resolution DDL. It is **not** applied to the schema: it is recorded as
 `PENDING_REVIEW` in `schema_migration_log` and appears in the Review Queue
-dashboard page. A human can reject it; approving is not available yet, because the change has not been run.
+dashboard page. Approving it there, or with `driftengine migrations approve <id>`, runs
+the change; rejecting it runs nothing.
 
 **Payload — O3a (string into BIGINT on users):**
 ```json
@@ -621,9 +623,10 @@ dashboard page. A human can reject it; approving is not available yet, because t
 - **Terminal: DLQ** (the payload is kept under "Unresolved DLQ")
 
 **After the demo:** Navigate to Review Queue → click Reject → enter a name →
-the entry leaves the queue as ROLLED_BACK. Stat card resets. Approve is disabled: the DDL
-has not been run. The payload stays in the dead-letter queue, and later conflicts on the
-column are dead-lettered without a new proposal.
+the entry leaves the queue as ROLLED_BACK. Stat card resets. Later conflicts on the column
+are dead-lettered without a new proposal. Or click Approve: the column becomes `TEXT`, and
+the same payload succeeds when it is sent again. Either way the first payload stays in the
+dead-letter queue until it is marked resolved.
 
 ---
 
@@ -832,10 +835,14 @@ curl -s http://localhost:8000/dashboard/stats | python3 -m json.tool
 ## Starting the System
 
 ```bash
-# 1. Start Docker (PostgreSQL + FastAPI backend)
-sudo docker compose up -d
+# 1. PostgreSQL and Redis
+docker compose -p driftengine up -d db redis
 
-# 2. Start the dashboard frontend
+# 2. The API and the worker, each in its own terminal
+uvicorn app.main:app --port 8000
+python -m app.workers.worker_manager
+
+# 3. The dashboard
 cd dashboard && npm run dev
 
 # Open: http://localhost:9999
@@ -844,5 +851,4 @@ cd dashboard && npm run dev
 ---
 
 *All data flows through `etl_db`. Dashboard metadata (analysis history) is stored
-in `dashboard_db`. No external database service required — everything runs in the
-single Docker Compose stack.*
+in `dashboard_db`. No external database service is required.*

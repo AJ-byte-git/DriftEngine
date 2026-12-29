@@ -82,12 +82,13 @@ async def _dead_letter(
     failure_reason: str,
     terminal_reason: str,
 ) -> GraphState:
-    """Record a DDL-level dead letter and return the terminal DLQ state.  Never raises."""
+    """Record a DDL-level dead letter and return the terminal DLQ state."""
     return {
         **state,
         "ddl_proposal": proposals or None,
         **await dead_letter(
-            state["target_table"], state["payload"], failure_reason, terminal_reason
+            state["target_table"], state["payload"], failure_reason, terminal_reason,
+            state.get("job_id"),
         ),
     }
 

@@ -72,7 +72,7 @@ def _display_type(col: dict) -> str:
 
 @app.command("show")
 def show(
-    table: str = typer.Argument(..., help="Table name"),
+    table: str = typer.Argument(..., help="Table name", show_default=False),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
 ):
@@ -128,7 +128,7 @@ async def _show_impl(table: str, json_out: bool) -> None:
 
 @app.command("history")
 def history(
-    table: str = typer.Argument(..., help="Table name"),
+    table: str = typer.Argument(..., help="Table name", show_default=False),
     limit: int = typer.Option(20, "--limit", "-n", min=1, help="Maximum entries"),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
@@ -172,7 +172,7 @@ async def _history_impl(table: str, limit: int, json_out: bool) -> None:
 
 @app.command("stale")
 def stale(
-    table: str | None = typer.Option(None, "--table", "-t", help="Only this table"),
+    table: str | None = typer.Option(None, "--table", "-t", help="Only this table", show_default=False),
     json_out: bool = typer.Option(False, "--json", help="Output as JSON"),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress output"),
 ):

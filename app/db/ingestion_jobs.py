@@ -21,10 +21,11 @@ from app.db.connection import get_connection, get_replica_connection
 
 TERMINAL_STATUSES = ("SUCCESS", "FAILED", "CRASHED")
 
-_COLUMNS = (
+_LIST_COLUMNS = (
     "id, source_id, target_table, status, terminal_status, terminal_reason, "
-    "enqueued_at, started_at, completed_at, worker_id, result"
+    "enqueued_at, started_at, completed_at, worker_id"
 )
+_COLUMNS = f"{_LIST_COLUMNS}, result"
 
 
 def pg_safe(value: Any) -> Any:
@@ -167,7 +168,10 @@ async def list_page(
     limit: int,
     offset: int,
 ) -> tuple[list[dict], int]:
-    """One page of jobs, newest first, and how many jobs match the filters."""
+    """One page of jobs, newest first, and how many jobs match the filters.
+
+    Without `result`: a result can be large, and a page holds up to 200 of them.
+    """
     filters = {
         column: value
         for column, value in (("status", status), ("target_table", target_table))
@@ -180,7 +184,7 @@ async def list_page(
     total = (await cur.fetchone())[0]
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            f"SELECT {_COLUMNS} FROM ingestion_jobs{where} "
+            f"SELECT {_LIST_COLUMNS}, NULL AS result FROM ingestion_jobs{where} "
             "ORDER BY enqueued_at DESC, id DESC LIMIT %s OFFSET %s",
             [*params, limit, offset],
         )

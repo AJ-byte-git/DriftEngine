@@ -53,11 +53,13 @@
 | **Cross-Table Semantic Awareness** | Infers FK relationships and naming pattern links across tables, surfaced as schema suggestions |
 | **JSONB Fallback** | Routes nested arrays and volatile objects to PostgreSQL JSONB columns |
 | **Safe Type Widening** | Automatically promotes compatible types (e.g. INT → BIGINT, VARCHAR → TEXT), only when the column cannot hold the value |
-| **Type Conflict Review** | A type change proposed by the LLM is recorded as `PENDING_REVIEW` and never executed; the payload goes to the dead-letter queue. A rejected change is not proposed again |
+| **Type Conflict Review** | A type change proposed by the LLM is recorded as `PENDING_REVIEW` and runs only when a person approves it; the payload goes to the dead-letter queue. A rejected change is not proposed again |
 | **Mandatory Validation Layer** | Every DDL or SQL proposal passes syntax check, allowlist gate, and schema diff confirmation |
 | **Explicit Column Mapping** | INSERT statements built with explicit column-to-value mapping — never `json_populate_record` |
 | **Self-Healing Loop** | Captures tracebacks, queries RAG for similar past failures, rewrites SQL, retries up to 3× |
-| **Dead-Letter Queue** | Failed records preserved with full error context — zero data loss |
+| **Dead-Letter Queue** | Failed records preserved with full error context |
+| **At-Most-Once Storage** | A job's row, or its dead-letter row, is committed together with a marker for the job, so a worker that dies mid-job cannot store the payload twice |
+| **Exact Values** | A number or text that cannot be stored exactly as sent is refused with 422 or dead-lettered, never rounded |
 | **Schema Audit Trail** | Every DDL change logged with semantic notes, LLM flag, and RAG context used |
 | **Stale Column Flagging** | Columns absent for N consecutive runs flagged for manual review — never auto-dropped |
 | **Multi-Source Ingestion** | Source router dispatches different payload shapes through per-source adapters before graph entry |
@@ -263,16 +265,22 @@ POST /ingest
 |---|---|---|
 | `base_adapter.py` | Abstract interface | `normalize(raw_body: bytes) -> NormalizedPayload` |
 | `flat_json_adapter.py` | Fully implemented | Pass-through; extracts `target_table` from body |
-| `nested_json_adapter.py` | Interface stub | Unwraps metadata envelope; extracts `target_table` from nested field |
-| `key_value_adapter.py` | Interface stub | Converts `[{key, value, type}]` array to plain dict |
+| `nested_json_adapter.py` | Fully implemented | `{"meta": {"table": "orders"}, "data": {...}}` |
+| `key_value_adapter.py` | Fully implemented | `{"table": "orders", "fields": [{"key", "value", "type"}]}`; `type` is optional and converts only when exact |
 
-`schema_normalizer.py` validates that every normalized payload contains `target_table: str` and `payload: dict`. Payloads missing either field are rejected before queue entry. The table name and the top-level payload keys must match `[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`); any other key, two keys that differ only in case, and system tables get 422. So do the keys `id` and `ingested_at`, which DriftEngine fills itself, and a table name or key that is a PostgreSQL reserved word (`order`, `user`, `left`, ...; the list is PostgreSQL's own two reserved categories). Nested keys are stored as sent. A key that appears twice in one JSON object, at any depth, gets 422. The request must be `Content-Type: application/json` (415 otherwise).
+`SOURCE_ADAPTERS`, a JSON map such as `{"crm": "nested_json"}`, assigns an adapter to a `source_id`; every other source uses `flat_json`. `flat_json` ignores top-level keys other than `table`, `payload` and `source_id`. The CLI sends `flat_json` only, and refuses a file with such extra keys.
+
+`schema_normalizer.py` validates that every normalized payload contains `target_table: str` and `payload: dict`. Payloads missing either field are rejected before queue entry. The table name and the top-level payload keys must match `[A-Za-z_][A-Za-z0-9_]{0,62}` and are lower-cased (`userName` → column `username`); any other key, two keys that differ only in case, and system tables get 422. So do the keys `id` and `ingested_at`, which DriftEngine fills itself, and a table name or key that is a PostgreSQL reserved word (`order`, `user`, `left`, ...; the list is PostgreSQL's own two reserved categories). Nested keys are stored as sent. A key that appears twice in one JSON object, at any depth, gets 422. So does a value that cannot be stored as sent, at any depth and in all three formats: a JSON number that a 64-bit float would round or that is out of range (`12345678901234567.89`, `1e400`), `NaN`, a NUL character, a lone surrogate. Send such a number as a string to keep every digit. The request must be `Content-Type: application/json` (415 otherwise).
 
 ---
 
 ## Gateway Layer
 
 **Files:** `app/gateway/idempotency.py`, `app/gateway/rate_limiter.py`, `app/gateway/backpressure.py`
+
+### Access
+
+There is no authentication. The API answers only to the host names in `ALLOWED_HOSTS` (default `localhost`, `127.0.0.1` and `app`; 400 otherwise), and docker compose publishes every port on 127.0.0.1 only. Keep it that way, or put an authenticating proxy in front.
 
 ### Idempotency
 
@@ -292,7 +300,7 @@ Two distinct mechanisms — not conflated:
 
 ### Rate Limiting
 
-Token bucket per `source_id`. Default: 100 req/min, burst 20 req/10s. Returns `429 Too Many Requests` with `Retry-After` header on limit breach. Implemented via `INCR ratelimit:{source_id}:{window}` with `EXPIREAT`.
+Fixed windows per `source_id`. Default: 100 req/min, burst 20 req/10s. Returns `429 Too Many Requests` with `Retry-After` header on limit breach.
 
 ### Backpressure Guard
 
@@ -316,10 +324,12 @@ If `queue_depth > MAX_QUEUE_DEPTH` (default 500): returns `503 Service Unavailab
 PENDING  → enqueued in Redis Stream; idempotency key written
 RUNNING  → worker claims via XREADGROUP; sets job:{id}:status = RUNNING
 SUCCESS  → graph completes; worker writes result; ACKs stream entry
-FAILED   → terminal_status DLQ or PENDING_REVIEW; worker writes result; ACKs
+FAILED   → terminal_status DLQ; worker writes result; ACKs
 PENDING  → DB_UNAVAILABLE: retried after 30s, at most 3 attempts
 CRASHED  → 3 DB_UNAVAILABLE attempts, a 4th worker death on the same job, or an unhandled graph error
 ```
+
+**A payload is stored at most once per job.** The row, or the dead-letter row, is committed in one transaction with a marker in `ingestion_job_writes` (`app/db/job_writes.py`). A job that is run again after a crash finds the marker and is finished from it instead of being stored a second time. Its result then has no `trace_*` sections, and its reason ends in "(recorded by a run that was interrupted before it could report)".
 
 ### Job Endpoints
 
@@ -329,7 +339,7 @@ CRASHED  → 3 DB_UNAVAILABLE attempts, a 4th worker death on the same job, or a
 | `POST /ingest/sync` | — | Same queue, but waits and returns the full result (200); 504 + `job_id` on timeout |
 | `GET /jobs/{job_id}` | — | Poll job status, `current_node` and result |
 | `GET /jobs/{job_id}/result` | — | Full result once terminal |
-| `GET /jobs` | — | Jobs, newest first: `?status=&target_table=&limit=&offset=` → `{jobs, total, limit, offset}` |
+| `GET /jobs` | — | Jobs, newest first: `?status=&target_table=&limit=&offset=` → `{jobs, total, limit, offset}`. `result` is `null` here: fetch it per job |
 | `GET /queue/depth` | — | Queued + running jobs, per worker |
 
 ### Worker Pool
@@ -406,7 +416,7 @@ Embeds current drift context, queries `vector_drift_memory` via pgvector cosine 
 | DLQ record | `"{table}.{col}: error: {pg_error_message}"` | table, failure_reason, retry_count |
 | Validated DDL | `"{ddl_statement}"` | drift_type, llm_generated, validation_outcome |
 
-**Retrieval:** Embedding model: Gemini `gemini-embedding-001` (768 dimensions) — primary. Fallback: `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions, local, zero-padded to 768). Top-K: 5. Similarity: cosine distance via pgvector `<=>` operator.
+**Retrieval:** Embedding model: Gemini `gemini-embedding-001` (768 dimensions) There is no fallback: without it the job runs with an empty RAG context and no memory record is written. Top-K: 5. Similarity: cosine distance via pgvector `<=>` operator.
 
 ### Layer 3 — Cross-Table Semantic Graph
 
@@ -487,11 +497,11 @@ All vector memory lives in PostgreSQL via the `pgvector` extension.
 - `NEW_NESTED`: LLM receives `SemanticContext.rag_examples` as few-shot examples
 - `TYPE_CONFLICT`: LLM receives conflict details + RAG examples of similar past conflicts
 - LLM output is raw text — not executed until Validation Layer clears it
-- `requires_human_review: True` for all `TYPE_CONFLICT` proposals: these are never executed, even when valid
+- `requires_human_review: True` for all `TYPE_CONFLICT` proposals: a job never executes these, even when valid
 
-An `ALTER COLUMN ... TYPE` runs only if it keeps every value the column can hold (to `TEXT`, `INT` → `BIGINT`, `REAL` → `DOUBLE PRECISION`, a longer `VARCHAR`, ...), and `USING` may only cast the column straight to the new type. Any other type change fails validation and is neither run nor logged. In a type conflict the payload is dead-lettered (see below); otherwise the job ends in `PENDING_REVIEW` without a dead-letter row.
+An `ALTER COLUMN ... TYPE` runs only if it keeps every value the column can hold (to `TEXT`, `INT` → `BIGINT`, `REAL` → `DOUBLE PRECISION`, a longer `VARCHAR`, ...), and `USING` may only cast the column straight to the new type. Any other type change fails validation: it is neither run nor logged, and the payload is dead-lettered.
 
-### Type Conflicts — proposed, never executed
+### Type Conflicts — proposed, executed only on approval
 
 A `TYPE_CONFLICT` is a value that the existing column cannot hold exactly and that no safe widening makes room for (see [What counts as drift](#what-counts-as-drift-on-an-existing-column)).
 
@@ -502,12 +512,14 @@ A `TYPE_CONFLICT` is a value that the existing column cannot hold exactly and th
 5. Once a proposal is rejected, the column gets no new one: further conflicts on it are dead-lettered without an LLM call, and the `terminal_reason` says that the change was rejected.
 6. A proposal that fails validation (syntax, allowlist or schema diff) is neither run nor recorded. The payload is still dead-lettered as `TYPE_CONFLICT` and the job ends in `DLQ`; `terminal_reason` carries the validation reason. With nothing recorded, the next conflict on the column asks the LLM again.
 
-A review (`PATCH /dashboard/migration/{id}/review`) only changes the log row's `status` and `reviewed_by`; it runs no DDL. Only a `PENDING_REVIEW` row can be reviewed, otherwise the answer is 409.
+A review (`PATCH /dashboard/migration/{id}/review`, or `driftengine migrations approve|reject <id>`) needs a `PENDING_REVIEW` row, otherwise the answer is 409.
 
-- **Reject** (`ROLLED_BACK`) works for every pending row.
-- **Approve** (`APPLIED`) is refused with 409 for a proposal that has not been executed, because approving cannot run it yet. It works for `PENDING_REVIEW` rows written by older versions, whose DDL had already run.
+- **Reject** (`ROLLED_BACK`) works for every pending row and runs nothing.
+- **Approve** (`APPLIED`) runs the type change, in one transaction with the log row, and returns `executed: true`. The proposal is checked against the live schema first: the table and column must still exist, no stored value may be lost, and the new type must hold the value that caused it. Otherwise the answer is 409 and the row stays pending. 503 means that the table was in use for too long, the change took longer than 20 s, or the database did not answer.
+- Approving does not replay dead-lettered payloads: send them again, then mark the entries resolved.
+- For a row written by an older version, whose DDL had already run, approving only changes the log row.
 
-`GET /dashboard/review/pending` marks each pending migration with `approvable` (`false` for an unexecuted proposal).
+`GET /dashboard/review/pending` marks each pending migration with `approvable`; `false` means that it can only be rejected.
 
 ---
 
@@ -525,7 +537,7 @@ Three-stage gate — short-circuit on first failure:
 
 Schema diff is skipped for INSERT rewrites from HealingAgent (syntax + allowlist only).
 
-On failure: the node returns a failed `ValidationResult` with `terminal_status` and `terminal_reason`, and routes to memory → END; nothing is executed. A `TYPE_CONFLICT` proposal ends in `DLQ`, with one dead-letter row (`failure_reason: TYPE_CONFLICT`). Any other ends in `PENDING_REVIEW` and writes nothing to the database.
+On failure: the node returns a failed `ValidationResult` with `terminal_status` and `terminal_reason`, and routes to memory → END; nothing is executed. The job ends in `DLQ` with one dead-letter row: `failure_reason` is `TYPE_CONFLICT` for the proposal of a type conflict, otherwise `VALIDATION_REJECTED`.
 
 ---
 
@@ -596,9 +608,7 @@ Always the last node before END. Writes all ingestion outcomes to pgvector.
 - `DLQ_RECORD` record with error message and failure reason
 - `DRIFT_EVENT` record with outcome `DLQ`
 
-**Writes on PENDING_REVIEW:**
-- `DRIFT_EVENT` record with outcome `PENDING_REVIEW`
-- `SemanticGraph` update if new cross-table hints were discovered
+The code still accepts `terminal_status: PENDING_REVIEW`, but no node sets it any more: `PENDING_REVIEW` is the status of a proposal in `schema_migration_log`, not the end of a job.
 
 **On DB_UNAVAILABLE:**
 - Skips all pgvector writes — primary was unreachable; writing is unsafe
@@ -638,6 +648,8 @@ HALF_OPEN (probe)
 |---|---|---|
 | `circuit:{provider}:state` | `CLOSED` / `OPEN` / `HALF_OPEN` | No TTL (managed) |
 | `circuit:{provider}:failure_count` | Consecutive failure counter | 60s window |
+
+**A provider that does not answer** is given up after `LLM_TIMEOUT_S` (45 s, retries included), and an embedding attempt after `EMBEDDING_TIMEOUT_S` (10 s). Both count as failures, so a hanging provider opens its breaker too. While one job waits, its worker runs no other job.
 
 **When circuit OPEN:**
 - LLM path: DDL node routes `NEW_NESTED`/`TYPE_CONFLICT` directly to DLQ with `terminal_reason: LLM_CIRCUIT_OPEN`
@@ -715,7 +727,7 @@ Not applied to: LLM DDL generation (circuit breaker handles that).
 
 ### Prometheus Metrics
 
-Exposed at `GET /metrics`.
+The API exposes its metrics at `GET /metrics` (port 8000), the worker process its own at `WORKER_METRICS_PORT` (8001).
 
 | Metric | Type | Labels |
 |---|---|---|
@@ -729,16 +741,25 @@ Exposed at `GET /metrics`.
 | `queue_depth` | Gauge | — |
 | `worker_active_count` | Gauge | — |
 | `healing_attempts_total` | Counter | `table`, `outcome` |
+| `dlq_write_failures_total` | Counter | `table`, `failure_reason` |
 | `cache_hits_total` / `cache_misses_total` | Counter | `cache_key_type` |
 | `replica_lag_seconds` | Gauge | — |
 
-### Grafana Dashboards
+### Alert Rule
 
-**Panel 1 — Ingestion Pipeline Health:** Request rate by source, queue depth over time, worker utilization, P50/P95/P99 ingestion latency.
+`infra/prometheus/alerts.yml` holds one rule, `DeadLetterWriteFailed`: a payload could be stored neither in its table nor in the dead-letter queue, so it is lost unless the source sends it again. It fires until the worker restarts. No Alertmanager is configured: the alert shows only in the Prometheus UI.
 
-**Panel 2 — Schema Drift Activity:** Drift type breakdown, tables with most drift activity, DLQ rate over time, healing success rate.
+Neither Prometheus nor Grafana has ever been run for this project. Tests check the configuration files, the rule and the dashboard JSON as far as they can without them; no PromQL expression has been executed.
 
-**Panel 3 — Resilience State:** Circuit breaker state per provider, LLM call duration P95, rate limit rejections by source, connectivity guard partition events.
+### Grafana Dashboard
+
+One dashboard with three rows (`infra/grafana/provisioning/dashboards/json/driftengine.json`).
+
+**Row 1 — Ingestion Pipeline Health:** Request rate by source, queue depth over time, worker utilization, P50/P95/P99 ingestion latency.
+
+**Row 2 — Schema Drift Activity:** Drift type breakdown, tables with most drift activity, DLQ rate over time, healing success rate.
+
+**Row 3 — Resilience State:** Circuit breaker state per provider, LLM call duration P95, rate limit rejections by source, connectivity guard partition events, dead-letter writes that failed.
 
 ---
 
@@ -822,11 +843,9 @@ If the value does not fit, but a wider type of the same kind holds it (`INT` →
 
 ### Embedding (semantic memory)
 
-**Primary:** Gemini `gemini-embedding-001` — 768 dimensions, free tier
+**Provider:** Gemini `gemini-embedding-001` — 768 dimensions, free tier. The pgvector column is fixed at `vector(768)`.
 
-**Fallback:** `sentence-transformers/all-MiniLM-L6-v2` — 384 dimensions, local inference, zero-padded to 768
-
-**Note:** Dimension mismatch between primary and fallback is handled transparently in `app/semantic/embeddings.py`. pgvector column is fixed at `vector(768)`.
+**No fallback:** the local `sentence-transformers` model was removed to keep the image small. If the call fails, the job continues with an empty RAG context and without a memory record.
 
 **Circuit breaker:** When OPEN for Gemini embedding, SemanticAgent returns empty RAG context with `embedding_model_used: "circuit_open"`.
 
@@ -866,9 +885,9 @@ Every structural change, and every proposed one (waiting for review or rejected)
 | `drift_type` | TEXT | `ADDITIVE_SCALAR`, `TYPE_WIDENING`, `JSONB_FALLBACK`, `LLM_GENERATED` |
 | `triggered_by_payload` | JSONB | Payload that caused drift |
 | `llm_generated` | BOOLEAN | Whether LLM produced this DDL |
-| `semantic_note` | TEXT | Cross-table hints or Layer 1 override notes |
+| `semantic_note` | TEXT | Cross-table hints; NULL when the semantic layer did not run, also if Layer 1 chose the type |
 | `rag_context_used` | JSONB | RAG examples used in DDL generation |
-| `status` | TEXT | `APPLIED`; `PENDING_REVIEW` (proposed, not executed); `ROLLED_BACK` (rejected). A review runs and undoes no DDL, so an unexecuted proposal cannot be approved |
+| `status` | TEXT | `APPLIED`; `PENDING_REVIEW` (proposed, not executed); `ROLLED_BACK` (rejected). Approving a proposal executes it; rejecting undoes nothing |
 | `reviewed_by` | TEXT | NULL until manually signed off |
 
 ---
@@ -895,6 +914,8 @@ Every structural change, and every proposed one (waiting for review or rejected)
 | `vector_drift_memory` | pgvector embeddings of drift events, snapshots, DLQ records, validated DDL |
 | `vector_semantic_graph` | pgvector cross-table relationship embeddings |
 | `ingestion_jobs` | Async job state table (write side) |
+| `ingestion_job_writes` | One marker per job whose payload was stored or dead-lettered, so that it happens at most once |
+| `analysis_sessions` | Created here too, but unused: the dashboard keeps its analyses in `dashboard_db` |
 
 ### `ingestion_jobs`
 
@@ -938,8 +959,10 @@ Subsequent columns are added by the DDL Agent as drift is detected.
 | `redis` | Redis 7.4 (`redis:7`, digest-pinned) | 6380 (host) → 6379 (container) | Cache, queue, job state, idempotency, circuit breaker state |
 | `app` | FastAPI | 8000 | HTTP API; only enqueues jobs |
 | `worker` | LangGraph workers (same image as `app`) | — | Runs the graph, one Redis stream per worker |
-| `prometheus` | Prometheus v3.13.5 | 9090 | Metrics scrape (app target DOWN until `/metrics` lands in Phase 7) |
-| `grafana` | Grafana 12.4.15 | 3001 (host) → 3000 (container) | Dashboards (Prometheus datasource provisioned) |
+| `prometheus` | Prometheus v3.13.5 | 9090 | Scrapes the API and the worker; one alert rule |
+| `grafana` | Grafana 12.4.15 | 3001 (host) → 3000 (container) | Dashboard and Prometheus datasource, both provisioned |
+
+All ports are published on 127.0.0.1 only. The `app` and `worker` images, Prometheus and Grafana have never been run; development runs the API and the worker on the host against `db` and `redis` (see [setup](docs/setup/setup.md)).
 
 Compose project name is `driftengine`; host ports 5432, 6379 and 3000 belong to unrelated projects and are never used.
 
@@ -958,13 +981,12 @@ Compose project name is `driftengine`; host ports 5432, 6379 and 3000 belong to 
 |---|---|---|
 | `idempotency:ddl:{sha256}` | DDL dedup (drift fingerprint) | 1 hour |
 | `idempotency:req:{client_key}` | Request retry dedup | 24 hours |
-| `ratelimit:{source_id}:{window}` | Token bucket per source | 1 min window |
+| `ratelimit:{source_id}:m:{minute}`, `...:b:{10 s bucket}` | Rate limit windows per source | End of the window |
 | `job:{job_id}:status` | Job state | 48 hours |
 | `job:{job_id}:result` | Final job result | 48 hours |
 | `schema_cache:{table_name}` | Schema snapshot (semantic node only) | 30 seconds |
 | `circuit:{provider}:state` | Circuit breaker state | No TTL (managed) |
 | `circuit:{provider}:failure_count` | Failure counter | 60s window |
-| `queue_depth` | Current ingestion queue depth | No TTL |
 
 ### RAM Budget
 
@@ -975,9 +997,10 @@ Compose project name is `driftengine`; host ports 5432, 6379 and 3000 belong to 
 | Redis 7 | ~50 MB |
 | Prometheus + Grafana | ~200 MB |
 | LLM inference (Groq / Gemini — external) | 0 MB |
-| Embedding (Gemini — external primary) | 0 MB |
-| sentence-transformers (local fallback, on demand) | ~200 MB |
-| **Total** | **~1.5 GB worst case** |
+| Embedding (Gemini — external) | 0 MB |
+| **Total** | **~1.7 GB worst case** |
+
+These are estimates, not measurements.
 
 ---
 
@@ -989,7 +1012,7 @@ Compose project name is `driftengine`; host ports 5432, 6379 and 3000 belong to 
 |---|---|---|
 | Primary DB unreachable | Job → `PENDING`; graph does not execute | Connectivity guard fires — no migration against unknown schema |
 | Replica pool unreachable | Read endpoints → 503 | Refused rather than served stale |
-| Redis unreachable | Rate limiter bypassed; idempotency skipped; circuit state lost | Redis not on critical write path; schema writes still go to primary |
+| Redis unreachable or hanging | `POST /ingest` and `GET /queue/depth` → 503; job reads fall back to the database; workers wait and resume | The queue is in Redis: a payload that cannot be queued is refused, not lost |
 | LLM provider unreachable | Circuit breaker OPEN; affected jobs → DLQ | LLM availability sacrificed; rule-based paths continue |
 | Concurrent DDL, same table | Consistent hashing → single worker owns table | No split-brain migrations across workers |
 
@@ -1016,10 +1039,10 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 | Orchestration | LangGraph supervisor graph | Stateful, conditional routing, clean agent boundaries, native Python async |
 | Semantic analysis | Three layers: naming conventions → RAG → cross-table graph | Fast path (Layer 1) for common cases; deep path only when needed |
 | Vector store | pgvector in existing PostgreSQL | Zero additional container; cosine similarity sufficient |
-| Embedding model | Gemini `gemini-embedding-001` (primary), sentence-transformers (fallback) | Free tier primary; local fallback for API outages |
+| Embedding model | Gemini `gemini-embedding-001`, no fallback | Free tier; a local model added ~2.5 GB to the image, and jobs run without RAG context when it is down |
 | LLM call threshold | Rule-based for scalar drift; LLM only for nested, conflicts, self-healing | Minimizes latency and API quota; LLM calls enriched with RAG |
 | Validation layer | Mandatory three-stage gate for all LLM output | LLM is proposal engine only; validation is the trust boundary |
-| Type narrowing | Safe widenings auto-execute; conflicts → DLQ + human review, never executed | Follows PostgreSQL practice; prevents silent data corruption |
+| Type narrowing | Safe widenings auto-execute; conflicts → DLQ + human review, executed only on approval | Follows PostgreSQL practice; prevents silent data corruption |
 | INSERT strategy | Explicit column mapping — never `json_populate_record` | Full auditability; precise failure point for self-healing |
 | Concurrency (single process) | Per-table FCFS `asyncio.Lock` | Prevents DDL races within a single worker without heavyweight locking |
 | Concurrency (multi-worker) | Consistent hashing of `target_table` to fixed worker | Preserves FCFS guarantee across worker pool without TTL/heartbeat complexity |
@@ -1042,12 +1065,12 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 ### Scenario 1 — Initial Table Bootstrapping
 **Payload:** `{ "order_id": 1001, "amount": 49.99, "customer_id": 42 }`
 
-**Expected:** Table `orders` bootstrapped. Inspector produces `NEW_SCALAR` for all keys. Layer 1: `order_id` → `BIGINT`, `amount` → `NUMERIC(18,4)`, `customer_id` → `BIGINT`. Rule-based DDL for all three. Validation passes. INSERT succeeds. MemoryAgent writes three `DRIFT_EVENT` records and one `SCHEMA_SNAPSHOT`. No LLM call.
+**Expected:** Table `orders` bootstrapped. Inspector produces `NEW_SCALAR` for all keys. Layer 1: `order_id` and `customer_id` → `BIGINT`. `amount` → `DOUBLE PRECISION` from its value: the name does not end in `_amount`. Rule-based DDL for all three. Validation passes. INSERT succeeds. MemoryAgent writes three `DRIFT_EVENT` records and one `SCHEMA_SNAPSHOT`. No LLM call.
 
 ### Scenario 2 — Scalar Drift with Layer 1 Override
 **Payload:** `{ "order_id": 1002, "discount_code": "SUMMER10", "shipped_at": "2026-09-17T10:00:00Z" }`
 
-**Expected:** `discount_code` → `NEW_SCALAR`, raw `TEXT`, no Layer 1 match → `ADD COLUMN discount_code TEXT`. `shipped_at` → `NEW_SCALAR`, raw `TEXT`, Layer 1 `*_at` override → `TIMESTAMPTZ` → `ADD COLUMN shipped_at TIMESTAMPTZ`. Both rule-based. No LLM. Layer 1 overrides recorded in `schema_migration_log.semantic_note`.
+**Expected:** `discount_code` → `NEW_SCALAR`, raw `TEXT`, no Layer 1 match → `ADD COLUMN discount_code TEXT`. `shipped_at` → `NEW_SCALAR`, raw `TEXT`, Layer 1 `*_at` override → `TIMESTAMPTZ` → `ADD COLUMN shipped_at TIMESTAMPTZ`. Both rule-based. No LLM. `semantic_note` stays NULL: a scalar override is not logged there.
 
 ### Scenario 3 — Nested Object with RAG-Informed DDL
 **Payload:** `{ "order_id": 1003, "shipping_updates": [{"status": "shipped", "ts": "2026-09-17T10:00:00Z"}] }`
@@ -1057,11 +1080,11 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 ### Scenario 4 — Type Conflict with PENDING_REVIEW
 **Payload:** `{ "order_id": 1004, "amount": "pending" }`
 
-**Expected:** `amount` → `TYPE_CONFLICT` (column `NUMERIC(18,4)`, incoming `TEXT`). SemanticAnalysisAgent retrieves past conflict resolutions. LLM proposes resolution. `requires_human_review: True`. The proposal is logged with `status: PENDING_REVIEW` and not executed: the table is unchanged. Payload → DLQ with `failure_reason: TYPE_CONFLICT`; terminal status `DLQ`. MemoryAgent writes `DLQ_RECORD`.
+**Expected:** `amount` → `TYPE_CONFLICT` (column `DOUBLE PRECISION`, incoming `TEXT`). SemanticAnalysisAgent retrieves past conflict resolutions. LLM proposes resolution. `requires_human_review: True`. The proposal is logged with `status: PENDING_REVIEW` and not executed: the table is unchanged. Payload → DLQ with `failure_reason: TYPE_CONFLICT`; terminal status `DLQ`. MemoryAgent writes `DLQ_RECORD`.
 
 **Repeat:** `{ "order_id": 1005, "amount": "waived" }` → DLQ with `TYPE_CONFLICT` again, without an LLM call or a second proposal. `{ "order_id": 1006, "amount": 50 }` and `"amount": "50.00"` fit the column and succeed.
 
-**Review:** approving the proposal gets 409. After rejecting it, `"amount": "waived"` → DLQ with a reason that says the change was rejected, again without an LLM call.
+**Review:** approving the proposal changes the column to `TEXT`; `{ "order_id": 1007, "amount": "waived" }` then succeeds. After rejecting it instead, the same payload → DLQ with a reason that says the change was rejected, again without an LLM call.
 
 ### Scenario 5 — Self-Healing with RAG Context
 **Payload:** Passes inspection but fails at INSERT (value exceeds constraint).
@@ -1090,8 +1113,10 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 | [`docs/testing/testing-plan.md`](docs/testing/testing-plan.md) | Unit and integration testing plan across all layers |
 | [`docs/testing/scenario-tests.md`](docs/testing/scenario-tests.md) | 7 live scenario test definitions with expected assertions |
 | [`docs/testing/stress-test-plan.md`](docs/testing/stress-test-plan.md) | 50-payload SaaS stress test plan (Phases A–D) |
+| [`docs/testing/stress-test-results.md`](docs/testing/stress-test-results.md) | Results of the integration scenarios and of the stress test |
+| [`docs/extended-features/cli-spec.md`](docs/extended-features/cli-spec.md) | The `driftengine` command line: commands, output, exit codes |
 | [`docs/setup/setup.md`](docs/setup/setup.md) | Local development setup, Docker Compose, environment variables |
 | [`docs/operations/demo.md`](docs/operations/demo.md) | Live demo guide — all scenarios, payloads, curl commands, dashboard walkthrough |
 | [`docs/operations/demo-ready.md`](docs/operations/demo-ready.md) | Demo readiness checklist and system status verification |
 | [`docs/operations/dashboard.md`](docs/operations/dashboard.md) | Dashboard frontend documentation |
-| [`HANDOFF.md`](HANDOFF.md) | Cross-session agent handoff log — Current State header at top, entries latest-first |
+

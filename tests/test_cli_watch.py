@@ -26,7 +26,7 @@ from app.cli.commands import system as system_cmd
 from app.cli.main import app
 from app.cli.tui import watch
 
-runner = CliRunner()
+runner = CliRunner(mix_stderr=False)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "payload.json"

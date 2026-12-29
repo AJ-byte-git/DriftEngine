@@ -23,7 +23,7 @@ from app.cli.main import app
 from app.ingestion.adapters.flat_json_adapter import FlatJsonAdapter
 from app.ingestion.errors import PayloadValidationError
 
-runner = CliRunner()
+runner = CliRunner(mix_stderr=False)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "payload.json"
 JOB_ID = "3f2b9c1e-8a47-4d52-9e10-5b6c7d8e9f01"

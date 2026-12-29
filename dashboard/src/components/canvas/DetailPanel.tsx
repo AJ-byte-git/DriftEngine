@@ -2,7 +2,12 @@ import { X } from 'lucide-react'
 import { useCallback, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { NODE_DETAILS } from '../../data/pipeline-details'
-import { LAYER_LABELS, PIPELINE_NODES } from '../../data/pipeline-layout'
+import {
+  EDGE_TYPE_LABELS,
+  LAYER_LABELS,
+  PIPELINE_EDGES,
+  PIPELINE_NODES,
+} from '../../data/pipeline-layout'
 import { useDialogFocus } from '../../hooks/useDialogFocus'
 import type { BuildStatus, JobRecord, ScenarioStep } from '../../types'
 import JobStatusBadge from '../JobStatusBadge'
@@ -57,6 +62,8 @@ export default function DetailPanel({
   const detail = node ? NODE_DETAILS[node.id] : undefined
   const Icon = node ? resolveCanvasIcon(node.data.icon) : null
   const open = nodeId !== null
+  // The text of the edge popups, which open only on a click: this is the keyboard's way to it.
+  const connections = PIPELINE_EDGES.filter((e) => e.source === shownId || e.target === shownId)
 
   const closeRef = useRef<HTMLButtonElement>(null)
   const nodeElement = useCallback(
@@ -146,6 +153,25 @@ export default function DetailPanel({
               <p className="mt-2 text-sm text-[var(--c-text-secondary)]">{detail.note}</p>
             ) : null}
           </section>
+
+          {connections.length > 0 ? (
+            <section>
+              <h3 className={HEADING}>Connections</h3>
+              <ul className="mt-2 space-y-1 text-sm">
+                {connections.map(({ id, data }) => (
+                  <li key={id}>
+                    <span className="text-[var(--c-text-primary)]">
+                      {data?.sourceLabel} → {data?.targetLabel}
+                    </span>{' '}
+                    <span className="text-[var(--c-text-secondary)]">
+                      {EDGE_TYPE_LABELS[data?.colorToken ?? ''] ?? 'Edge'}
+                      {data?.label ? `: ${data.label}` : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
 
           <section>
             <h3 className={HEADING}>{detail.files.length > 1 ? 'Files' : 'File'}</h3>

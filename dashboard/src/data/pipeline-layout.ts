@@ -169,3 +169,13 @@ export const PIPELINE_EDGES: Edge<FlowEdgeData>[] = graph.edges.map((e) => {
     },
   }
 })
+
+export const EDGE_TYPE_LABELS: Readonly<Record<string, string>> = {
+  payload: 'Payload',
+  queue: 'Queue',
+  ddl: 'DDL',
+  semantic: 'Semantic',
+  storage: 'Storage',
+  error: 'Error path',
+  observability: 'Telemetry',
+}

@@ -2,8 +2,13 @@
 ## Autonomous Schema Drift & ETL Migration Engine
 
 This guide walks you through starting the full system from a fresh clone:
-Docker (PostgreSQL + FastAPI backend), the one-time database bootstrap,
-and the React frontend dashboard.
+PostgreSQL and Redis in Docker, the API and the worker on the host, the one-time
+database bootstrap, and the React dashboard.
+
+> **What has been run.** Everything here that uses `db` and `redis` in Docker and the API,
+> worker, tests and dashboard on the host. The `app` and `worker` images, Prometheus and
+> Grafana have **never been built or started**: their part of `docker-compose.yml` is
+> checked by tests only.
 
 ---
 
@@ -11,7 +16,7 @@ and the React frontend dashboard.
 
 - [Prerequisites](#prerequisites)
 - [1. Clone and configure environment](#1-clone-and-configure-environment)
-- [2. Start Docker services](#2-start-docker-services)
+- [2. Start the services](#2-start-the-services)
 - [3. Bootstrap the dashboard database](#3-bootstrap-the-dashboard-database)
 - [4. Verify the backend API](#4-verify-the-backend-api)
 - [5. Start the frontend dashboard](#5-start-the-frontend-dashboard)
@@ -28,6 +33,7 @@ The following must already be installed on your Linux machine:
 | Tool | Minimum version | Check |
 |---|---|---|
 | Docker + Docker Compose plugin | Docker 24+ | `docker --version` |
+| Python | 3.12 | `python3.12 --version` |
 | Node.js | 18+ | `node --version` |
 | npm | 9+ | `npm --version` |
 
@@ -63,21 +69,32 @@ GEMINI_API_KEY=your_gemini_api_key_here
 Leave `POSTGRES_DSN`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`
 at their defaults unless you have a reason to change them.
 
+Without keys the system still works for scalar fields and safe widenings; nested values
+and type conflicts then go to the dead-letter queue as `LLM_UNAVAILABLE`.
+
 ---
 
-## 2. Start Docker services
+## 2. Start the services
 
-This starts the whole stack — PostgreSQL 16 (with pgvector), Redis 7, the FastAPI
-backend, the worker, Prometheus and Grafana — as compose project `driftengine`:
+### Databases in Docker, API and worker on the host (the way that is used)
+
+```bash
+docker compose -p driftengine up -d db redis
+```
+
+Then follow [Local venv](#local-venv-running-the-tests-on-the-host) and
+[Running the app and the worker on the host](#running-the-app-and-the-worker-on-the-host).
+
+### The whole stack in Docker (never run)
+
+This would start PostgreSQL 16 (with pgvector), Redis 7, the FastAPI backend, the
+worker, Prometheus and Grafana as compose project `driftengine`:
 
 ```bash
 sudo docker compose up --build -d
 ```
 
-The first run builds the Python image, which takes about a minute. Subsequent
-starts are fast.
-
-Wait for both containers to report healthy:
+The first run builds the Python image. Wait for all containers to report healthy:
 
 ```bash
 sudo docker compose ps
@@ -98,21 +115,22 @@ driftengine-grafana-1         Up X minutes (healthy)
 If the `app` container shows `(health: starting)`, wait 15–20 seconds and
 check again. It waits for the database and Redis to be ready before starting.
 
-> **Prometheus target:** the `driftengine-app` scrape job shows as **DOWN** at
-> http://localhost:9090/targets until the app exposes `/metrics` (extended-architecture
-> Phase 7). That is expected. Grafana (http://localhost:3001, user `admin`, password from
-> `GRAFANA_ADMIN_PASSWORD`, default `admin`) has the Prometheus datasource pre-provisioned
-> and no dashboards yet.
+Prometheus (http://localhost:9090) scrapes the API and the worker and has one alert rule,
+`DeadLetterWriteFailed` (`infra/prometheus/alerts.yml`). There is no Alertmanager, so the
+alert shows only under *Alerts* in the Prometheus UI. Grafana (http://localhost:3001, user
+`admin`, password from `GRAFANA_ADMIN_PASSWORD`, default `admin`) has the datasource and
+the DriftEngine dashboard provisioned.
 
 ### Local venv (running the tests on the host)
 
-Tests run in a project virtualenv on the host, against the compose stack
+Tests run in a project virtualenv on the host, against the compose databases
 (Postgres on **5433**, Redis on **6380**) — not inside a container:
 
 ```bash
 /usr/bin/python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+pip install -e . --no-deps          # the `driftengine` command
 
 # One-time: the tests use a separate database, etl_test, on the compose Postgres.
 sudo docker compose -p driftengine exec db psql -U etl_user -d etl_db -c "CREATE DATABASE etl_test"
@@ -120,7 +138,7 @@ sudo docker compose -p driftengine exec db psql -U etl_user -d etl_db -c "CREATE
 # Point the tests at localhost:5433 (etl_test) and Redis DB 15 on localhost:6380,
 # then run the suite:
 set -a; source .env.test; set +a
-pytest
+GROQ_API_KEY= GEMINI_API_KEY= pytest tests      # blank keys: no test needs a provider
 ```
 
 `.env.test` should contain `TEST_POSTGRES_DSN=postgresql://etl_user:etl_pass@localhost:5433/etl_test`
@@ -150,7 +168,11 @@ curl -s -X POST localhost:8000/ingest -H 'Content-Type: application/json' \
   -d '{"table": "orders", "payload": {"order_id": 1}}'      # {"job_id": "...", "status": "PENDING"}
 curl -s localhost:8000/jobs/<job_id>                        # status, current_node, result
 curl -s localhost:8000/queue/depth
+driftengine system health                                   # the same from the CLI
 ```
+
+The API answers only to the host names in `ALLOWED_HOSTS` (default `localhost`,
+`127.0.0.1`, `app`); anything else gets 400. It has no authentication.
 
 ---
 
@@ -158,6 +180,9 @@ curl -s localhost:8000/queue/depth
 
 This is a **one-time step** on first setup. It creates the `dashboard_db`
 database used by the Analysis page to persist Gemini analysis sessions.
+
+The API and the worker create the tables of `etl_db` themselves when they start, but not
+this one.
 
 ```bash
 # Step 1 — create the database
@@ -177,8 +202,8 @@ CREATE INDEX
 ```
 
 You only need to run this once. The data persists in the Docker volume across
-restarts. If you ever need to reset it, drop and recreate the database using
-the same two commands.
+restarts. To reset it, run
+`DROP DATABASE dashboard_db;` first (this deletes the saved analyses), then the same two commands.
 
 ---
 
@@ -203,12 +228,9 @@ curl -s "http://localhost:8000/dashboard/databases/etl_db/tables" | python3 -m j
 curl -s "http://localhost:8000/dashboard/analysis/history" | python3 -m json.tool
 ```
 
-If `health` returns `"database": "error"`, the app container started before
-the database was ready. Restart it:
-
-```bash
-sudo docker compose restart app
-```
+If `health` returns `"database": "error"`, the API cannot reach
+PostgreSQL. Check `docker compose -p driftengine ps db` and `POSTGRES_DSN`. The API
+reconnects by itself once the database is back.
 
 ---
 
@@ -231,13 +253,16 @@ npm run dev
 
 Open your browser at **http://localhost:9999**
 
-The four pages:
+The pages:
 
 | Page | URL | What it shows |
 |---|---|---|
 | Overview | `http://localhost:9999/` | Health badges, system stats, database jump |
 | Explorer & History | `http://localhost:9999/explorer` | Live schema, sample data, migration timeline |
+| Pipeline | `http://localhost:9999/pipeline` | The architecture, scripted scenarios, and a live job |
 | Payload Tester | `http://localhost:9999/tester` | Send JSON payloads to `/ingest/sync`, see schema diffs |
+| Job Queue | `http://localhost:9999/jobs` | Jobs, filters, and the full result of each |
+| Review Queue | `http://localhost:9999/review` | Approve or reject type changes, resolve dead letters |
 | Analysis | `http://localhost:9999/analysis` | Run Gemini analysis, view history |
 
 > The frontend connects to the backend at `http://localhost:8000`. Both must
@@ -286,12 +311,12 @@ sudo systemctl start docker
 
 **Disable container autostart:**
 
-The `docker-compose.yml` sets `restart: unless-stopped` on both containers.
+The `docker-compose.yml` sets `restart: unless-stopped` on every container.
 This means they start automatically whenever Docker starts. To prevent that,
 run this once after the containers have been created:
 
 ```bash
-sudo docker update --restart=no driftengine-app-1 driftengine-db-1
+sudo docker update --restart=no driftengine-db-1 driftengine-redis-1
 ```
 
 After this, `sudo docker compose up -d` still works normally — you just have
@@ -307,9 +332,12 @@ to run it explicitly instead of it happening automatically.
 
 ## Ports reference
 
+All of them listen on 127.0.0.1 only and cannot be reached from another machine.
+
 | Service | Port | Address |
 |---|---|---|
 | FastAPI backend | 8000 | http://localhost:8000 |
+| Worker metrics | 8001 | http://localhost:8001/metrics |
 | React dashboard | 9999 | http://localhost:9999 |
 | PostgreSQL (host) | 5433 | localhost:5433 (container-internal: db:5432) |
 | Redis (host) | 6380 | localhost:6380 (container-internal: redis:6379) |
@@ -331,19 +359,15 @@ sudo docker compose logs app --tail=30
 Look for Python import errors or database connection failures. Most common
 cause is a missing or malformed `.env` file.
 
-**`404 Not Found` on `/dashboard/health`**
-The app container is running old code from before the dashboard router was
-added. Rebuild and restart:
-```bash
-sudo docker compose up --build -d
-```
+**A job stays `PENDING`, or `/ingest/sync` ends in a 504**
+No worker is running. Start `python -m app.workers.worker_manager`.
+
+**`400 Invalid host header`**
+The request used a host name that is not in `ALLOWED_HOSTS`.
 
 **`502 Bad Gateway` on `POST /dashboard/analysis`**
-The Gemini API call failed. Check the logs:
-```bash
-sudo docker compose logs app --tail=20
-```
-Most likely cause is an invalid or expired `GEMINI_API_KEY` in your `.env`.
+The Gemini API call failed; the API's log has the reason. Most likely cause is an invalid or expired `GEMINI_API_KEY` in your `.env`, or an
+exhausted free-tier quota (429).
 
 **Frontend shows blank page or network errors**
 Confirm the backend is running: `curl http://localhost:8000/health`

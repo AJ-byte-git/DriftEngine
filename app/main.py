@@ -29,6 +29,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -135,6 +136,10 @@ app.add_middleware(
     ],
 )
 
+# A web page can point its own host name at 127.0.0.1 (DNS rebinding) and then read this API
+# as its own origin.  The Host header still carries that name.
+app.add_middleware(
+    TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts, www_redirect=False)
 # Added last, so it is outermost and sees every response of the ingest routes.
 app.add_middleware(IngestMiddleware)
 
@@ -239,7 +244,8 @@ _GATEWAY_RESPONSES: dict[int | str, dict[str, Any]] = {
             "payload key; a key that appears twice in one JSON object, at any depth; two "
             "keys that differ only in case; a key named `id` or "
             "`ingested_at`; a table name or key that is a PostgreSQL reserved word; `table` "
-            "is a system table; or the `X-Idempotency-Key` was already used with a different "
+            "is a system table; a number that cannot be kept exactly (`0.1234567890123456789`, "
+            "`1e400`, `NaN`); text with a NUL character or half a surrogate pair; or the `X-Idempotency-Key` was already used with a different "
             "request.  For a `nested_json` or `key_value` source also: a body of the wrong "
             "shape, an unknown key, and a `key_value` field that cannot be converted to its "
             "`type` exactly."
@@ -275,6 +281,9 @@ _GATEWAY_DESCRIPTION = (
     "keys `id` and `ingested_at`, which DriftEngine fills itself.  "
     "Keys inside nested objects are stored as sent.  "
     "A key that appears twice in one object, at any depth, is rejected.\n\n"
+    "**Values:** a JSON number is accepted only if it can be kept exactly, about 15 "
+    "significant digits for a decimal; whole numbers may be longer.  Send a longer decimal "
+    "as a string (`\"12345678901234567.89\"`): it is stored exactly, in a numeric column too.\n\n"
     "**Types:** a value that its existing column can hold exactly is stored (`50` or `\"19.99\"` "
     "in a numeric column).  Any other value of another type is a type conflict: nothing is "
     "executed, a proposed `ALTER COLUMN ... TYPE` is recorded for review (`PENDING_REVIEW` in "

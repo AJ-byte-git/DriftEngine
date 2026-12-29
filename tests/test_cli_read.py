@@ -27,7 +27,7 @@ from app.cli.util import fmt_age, fmt_duration, truncate_lines, validate_table_n
 from app.config import settings
 from tests.conftest import TEST_DSN, TEST_REDIS_URL
 
-runner = CliRunner()
+runner = CliRunner(mix_stderr=False)
 
 CLOSED_PORT_DSN = "postgresql://nobody:nopass@localhost:1/nodb"
 CLOSED_REDIS_URL = "redis://localhost:1/0"
@@ -673,7 +673,7 @@ class TestSystemStats:
                    WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
                      AND table_name NOT IN ('schema_migration_log', 'dlq_ingestion_failures',
                          'column_presence_log', 'vector_drift_memory', 'vector_semantic_graph',
-                         'analysis_sessions', 'ingestion_jobs')"""
+                         'analysis_sessions', 'ingestion_jobs', 'ingestion_job_writes')"""
             ).fetchone()[0]
         assert jsn("system", "stats")["total_tables"] == expected
 

@@ -728,6 +728,54 @@ class TestLLMWiring:
             await llm_agent._invoke_llm("prompt")
         assert not isinstance(info.value, llm_agent.LLMCircuitOpenError)
 
+    async def test_a_provider_that_never_answers_is_given_up(self, r15, monkeypatch):
+        async def hangs(prompt):
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(settings, "llm_timeout_s", 0.05)
+        monkeypatch.setattr(llm_agent, "_call_groq", hangs)
+        monkeypatch.setattr(llm_agent, "_call_gemini", AsyncMock(return_value="SELECT 1"))
+        assert await llm_agent._invoke_llm("prompt") == "SELECT 1"
+        assert await r15.get("circuit:groq:failure_count") == "1"
+
+        monkeypatch.setattr(llm_agent, "_call_gemini", hangs)
+        with pytest.raises(llm_agent.LLMUnavailableError, match="no answer within 0.05 s"):
+            await llm_agent._invoke_llm("prompt")
+        assert await r15.get("circuit:gemini_llm:failure_count") == "1"
+
+    async def test_both_providers_fit_into_the_sync_timeout(self):
+        fields = type(settings).model_fields
+        assert 2 * fields["llm_timeout_s"].default < fields["ingest_sync_timeout_s"].default
+
+    async def test_the_gemini_sdk_does_not_retry_past_the_limit(self, monkeypatch):
+        """Its default is 10 minutes, in a thread that nothing else can stop."""
+        import google.generativeai as genai  # noqa: PLC0415
+
+        calls = 0
+
+        class Busy:
+            def __init__(self, name):
+                pass
+
+            def generate_content(self, prompt, *, generation_config, request_options):
+                def once():
+                    nonlocal calls
+                    calls += 1
+                    raise gexc.ServiceUnavailable("503 high demand")
+
+                assert request_options["timeout"] == settings.llm_timeout_s
+                return request_options["retry"](once)()
+
+        monkeypatch.setattr(settings, "gemini_api_key", "dummy-test-key")
+        monkeypatch.setattr(settings, "llm_timeout_s", 1.5)
+        monkeypatch.setattr(genai, "configure", lambda **kw: None)
+        monkeypatch.setattr(genai, "GenerativeModel", Busy)
+        started = time.monotonic()
+        with pytest.raises(gexc.RetryError):
+            await llm_agent._call_gemini("prompt")
+        assert time.monotonic() - started < 3
+        assert calls >= 2
+
     async def test_empty_response_is_a_provider_success(self, r15, monkeypatch):
         monkeypatch.setattr(llm_agent, "_call_groq", AsyncMock(return_value="```sql\n```"))
         with pytest.raises(llm_agent.LLMEmptyResponseError):
@@ -838,6 +886,8 @@ class TestEmbeddingWiring:
         def _embed_content(**kwargs):
             nonlocal calls
             calls += 1
+            assert kwargs["request_options"] == {
+                "timeout": settings.embedding_timeout_s, "retry": None}
             raise gexc.ServiceUnavailable("503 backend busy")
 
         monkeypatch.setattr(genai, "embed_content", _embed_content)
@@ -1110,3 +1160,18 @@ def psycopg_pool_check():
     import psycopg_pool  # noqa: PLC0415
 
     return psycopg_pool.AsyncConnectionPool.check_connection
+
+
+@pytest.mark.parametrize("answer", [
+    "ALTER TABLE t ADD COLUMN a JSONB",
+    "```sql\nALTER TABLE t ADD COLUMN a JSONB\n```",
+    "`ALTER TABLE t ADD COLUMN a JSONB`",
+    "ALTER TABLE t ADD COLUMN a JSONB`\n",
+    " ``ALTER TABLE t ADD COLUMN a JSONB`` ",
+])
+def test_llm_answer_is_stripped_of_backticks(answer):
+    assert llm_agent._strip_fences(answer) == "ALTER TABLE t ADD COLUMN a JSONB"
+
+
+def test_an_answer_of_backticks_only_is_empty():
+    assert llm_agent._strip_fences("``` `` `") == ""

@@ -33,7 +33,6 @@ from app.ingestion.adapters.base_adapter import SourceAdapter
 from app.ingestion.adapters.flat_json_adapter import (
     DEFAULT_SOURCE_ID,
     parse_envelope,
-    parse_json_body,
     shown,
 )
 from app.ingestion.errors import PayloadValidationError
@@ -66,7 +65,9 @@ def _to_integer(value: Any) -> int:
 def _to_float(value: Any) -> float:
     if isinstance(value, str) and _NUMBER.fullmatch(value):
         sent = Decimal(value)
-    elif type(value) in (int, float):
+    elif type(value) is float:                              # judged by the parser
+        return value
+    elif type(value) is int:
         sent = Decimal(value)
     else:
         raise ValueError
@@ -104,7 +105,6 @@ class KeyValueAdapter(SourceAdapter):
             raise PayloadValidationError("Field 'fields' must be a non-empty array.")
 
         payload: dict[str, Any] = {}
-        sent_text: list[Any] | None = None
         for index, field in enumerate(fields):
             if not isinstance(field, dict):
                 raise PayloadValidationError(f"fields[{index}] must be an object.")
@@ -132,11 +132,6 @@ class KeyValueAdapter(SourceAdapter):
                     raise PayloadValidationError(
                         f"{name} has an unknown type: use {', '.join(_CONVERTERS)}, or no type."
                     )
-                if kind == "float" and isinstance(value, float) and math.isfinite(value):
-                    # json has already rounded a long number: judge the text that was sent.
-                    if sent_text is None:
-                        sent_text = parse_json_body(raw_body, parse_float=str)["fields"]
-                    value = sent_text[index]["value"]
                 if value is not None:
                     try:
                         value = _CONVERTERS[kind](value)

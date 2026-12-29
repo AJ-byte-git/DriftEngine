@@ -5,10 +5,7 @@ Typer root app — registers all command groups and short aliases.
 """
 import typer
 
-from app.cli import compat
 from app.cli.commands import ingest, jobs, schema, migrations, dlq, system
-
-compat.apply(ingest.app, jobs.app, schema.app, migrations.app, dlq.app, system.app)
 
 app = typer.Typer(
     name="driftengine",

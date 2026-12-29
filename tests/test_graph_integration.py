@@ -4,29 +4,38 @@ tests/test_graph_integration.py
 End-to-end integration tests — all 7 verification scenarios from README.md.
 
 These tests invoke the full LangGraph supervisor graph against a real test DB.
-LLM and embedding calls use real APIs (Groq + Gemini) via the keys in .env.test.
+LLM and embedding calls are stubbed: no provider key is needed and none is used.
 
 Strategy:
-- A session-scoped fixture initialises the psycopg3 pool against TEST_POSTGRES_DSN.
+- A module-scoped fixture initialises the psycopg3 pool against TEST_POSTGRES_DSN and
+  restores the previous one, so later modules never see it.
 - All 7 graph nodes call get_connection() normally — no pool patching needed.
 - Each test uses a unique table name to avoid cross-test interference.
-- System tables are bootstrapped once per session.
+- System tables are bootstrapped once.
+- LLM functions are patched where they are used: ddl_node imports them by name.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import psycopg
 import pytest
 import pytest_asyncio
 
+from app.agent import llm_agent
 from app.db import connection as db_connection
 from app.db.metadata_tables import bootstrap_metadata_tables
+from app.execution import verified_insert
+from app.execution.query_runner import InsertExecutionError
+from app.graph.nodes import ddl_node
 from app.graph.supervisor import compiled
 from app.queue.fcfs import reset_locks
+from app.semantic import embeddings
+from tests.conftest import MOCK_EMBED_VECTOR
 
 TEST_DSN = os.getenv(
     "TEST_POSTGRES_DSN",
@@ -37,7 +46,7 @@ TEST_DSN = os.getenv(
 _POOL_DSN = TEST_DSN.replace("postgresql+psycopg://", "postgresql://")
 
 
-# ── Session-level pool & bootstrap ───────────────────────────────────────────
+# ── Module-level pool & bootstrap ───────────────────────────────────────────
 
 # The pool below is opened on the *session* event loop, so every test in this
 # module must run on that same loop (pytest-asyncio 0.24 `loop_scope`).  This
@@ -45,9 +54,9 @@ _POOL_DSN = TEST_DSN.replace("postgresql+psycopg://", "postgresql://")
 _LOOP = "session"
 
 
-@pytest_asyncio.fixture(scope="session", loop_scope=_LOOP, autouse=True)
+@pytest_asyncio.fixture(scope="module", loop_scope=_LOOP, autouse=True)
 async def _init_test_pool():
-    """Initialise the app's connection pool against the test DB for the session."""
+    """Initialise the app's connection pool against the test DB for this module."""
     import psycopg_pool  # noqa: PLC0415
 
     pool = psycopg_pool.AsyncConnectionPool(
@@ -59,16 +68,37 @@ async def _init_test_pool():
     await pool.open()
 
     # Inject into the app's connection module
+    previous = db_connection.primary_pool
     db_connection.primary_pool = pool
 
     # Bootstrap all system tables once
     async with db_connection.get_connection() as conn:
         await bootstrap_metadata_tables(conn)
 
-    yield
+    try:
+        yield
+    finally:
+        db_connection.primary_pool = previous
+        await pool.close()
 
-    await pool.close()
-    db_connection.primary_pool = None
+
+@pytest.fixture(autouse=True)
+def llm(monkeypatch):
+    """Stub the providers.  Returns the DDL-generating mocks by name."""
+    async def nested(*, table_name, item, **_):
+        return f"ALTER TABLE {table_name} ADD COLUMN {item.column_name} JSONB"
+
+    async def conflict(*, table_name, item, **_):
+        return f"ALTER TABLE {table_name} ALTER COLUMN {item.column_name} TYPE TEXT"
+
+    mocks = {
+        "generate_nested_ddl": AsyncMock(side_effect=nested),
+        "generate_conflict_ddl": AsyncMock(side_effect=conflict),
+    }
+    for name, mock in mocks.items():
+        monkeypatch.setattr(ddl_node, name, mock)
+    monkeypatch.setattr(embeddings, "_embed_gemini", AsyncMock(return_value=MOCK_EMBED_VECTOR))
+    return mocks
 
 
 # ── Per-test cleanup helper ───────────────────────────────────────────────────
@@ -172,27 +202,16 @@ class TestScenario1InitialBootstrap:
         assert result["terminal_status"] == "SUCCESS"
         assert result["memory_written"] is True
 
-    async def test_no_llm_call_for_scalar_drift(self):
+    async def test_no_llm_call_for_scalar_drift(self, llm):
         """Pure scalar drift must not call the LLM."""
-        from unittest.mock import AsyncMock, patch  # noqa: PLC0415
         await _drop("int_orders_s1b")
         payload = {"order_id": 1002, "amount": 9.99}
         state = _base_state("int_orders_s1b", payload)
 
-        llm_called = False
+        result = await compiled.ainvoke(state)
 
-        async def _fail(*args, **kwargs):
-            nonlocal llm_called
-            llm_called = True
-            raise AssertionError("LLM must not be called for scalar drift")
-
-        with patch("app.agent.llm_agent.generate_nested_ddl",
-                   new=AsyncMock(side_effect=_fail)), \
-             patch("app.agent.llm_agent.generate_conflict_ddl",
-                   new=AsyncMock(side_effect=_fail)):
-            result = await compiled.ainvoke(state)
-
-        assert not llm_called
+        for mock in llm.values():
+            mock.assert_not_awaited()
         assert result["terminal_status"] == "SUCCESS"
 
 
@@ -255,7 +274,7 @@ class TestScenario3NestedObject:
     llm_generated=True in schema_migration_log.
     """
 
-    async def test_nested_column_added_as_jsonb(self):
+    async def test_nested_column_added_as_jsonb(self, llm):
         await _drop("int_orders_s3")
         async with db_connection.get_connection() as conn:
             await conn.execute(
@@ -274,6 +293,7 @@ class TestScenario3NestedObject:
 
         col_type = await _col_type("int_orders_s3", "shipping_updates")
         assert col_type == "jsonb"
+        llm["generate_nested_ddl"].assert_awaited_once()     # the stub is really in the path
 
     async def test_llm_generated_flag_in_migration_log(self):
         await _drop("int_orders_s3b")
@@ -309,7 +329,7 @@ class TestScenario4TypeConflict:
     LLM proposes resolution. requires_human_review=True.
     """
 
-    async def test_type_conflict_handled(self):
+    async def test_type_conflict_handled(self, llm):
         await _drop("int_orders_s4")
         async with db_connection.get_connection() as conn:
             await conn.execute(
@@ -320,8 +340,8 @@ class TestScenario4TypeConflict:
 
         state = _base_state("int_orders_s4", {"amount": "pending"})
         result = await compiled.ainvoke(state)
-        # Also DLQ if the LLM's proposal fails validation.
         assert result["terminal_status"] == "DLQ"
+        llm["generate_conflict_ddl"].assert_awaited_once()
         assert result["memory_written"] is True
         # Whatever the LLM proposed, nothing was executed.
         async with db_connection.get_connection() as conn:
@@ -361,11 +381,10 @@ class TestScenario4TypeConflict:
 @pytest.mark.asyncio(loop_scope="session")
 class TestScenario5SelfHealing:
     """
-    Simulate INSERT failure → HealingAgent retries → SUCCESS or DLQ.
+    Simulate INSERT failure → HealingAgent retries → SUCCESS.
     """
 
-    async def test_healing_attempted_on_insert_failure(self):
-        from unittest.mock import AsyncMock, patch  # noqa: PLC0415
+    async def test_healing_attempted_on_insert_failure(self, monkeypatch):
         await _drop("int_orders_s5")
         async with db_connection.get_connection() as conn:
             await conn.execute(
@@ -374,30 +393,32 @@ class TestScenario5SelfHealing:
             )
             await conn.commit()
 
-        payload = {"order_id": 999}
-        state = _base_state("int_orders_s5", payload)
+        # Patched where it is used: verified_insert imports execute_insert by name.
+        real, calls = verified_insert.execute_insert, []
 
-        call_count = 0
-
-        async def _flaky_insert(stmt, conn):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                from app.execution.query_runner import InsertExecutionError  # noqa
+        async def flaky_insert(stmt, conn):
+            calls.append(stmt.sql)
+            if len(calls) == 1:
                 raise InsertExecutionError(
                     "Simulated failure",
                     pg_error_message="column does not exist",
                     pg_traceback="Traceback...",
                 )
-            from app.execution.query_runner import execute_insert as real  # noqa
             return await real(stmt, conn)
 
-        with patch("app.execution.query_runner.execute_insert",
-                   new=AsyncMock(side_effect=_flaky_insert)):
-            result = await compiled.ainvoke(state)
+        heal = AsyncMock(
+            return_value="INSERT INTO int_orders_s5 (order_id) VALUES (%s) RETURNING id")
+        monkeypatch.setattr(verified_insert, "execute_insert", flaky_insert)
+        monkeypatch.setattr(llm_agent, "generate_self_heal_sql", heal)
+        result = await compiled.ainvoke(_base_state("int_orders_s5", {"order_id": 999}))
 
-        assert result["terminal_status"] in ("SUCCESS", "DLQ")
+        heal.assert_awaited_once()
+        assert len(calls) == 2
+        assert (result["terminal_status"], result["heal_attempts"]) == ("SUCCESS", 1)
         assert result["memory_written"] is True
+        async with db_connection.get_connection() as conn:
+            rows = await (await conn.execute("SELECT order_id FROM int_orders_s5")).fetchall()
+        assert rows == [(999,)]
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

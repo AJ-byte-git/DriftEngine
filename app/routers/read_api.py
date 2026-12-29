@@ -371,7 +371,8 @@ class JobList(BaseModel):
     summary="List jobs",
     description=(
         "Read from `ingestion_jobs`, so `nodes` is empty and `attempt` and `current_node` "
-        "are null; `GET /jobs/{job_id}` has them."
+        "are null.  `result` is null too, because it can be large.  `GET /jobs/{job_id}` "
+        "has them all."
     ),
     responses={404: {"model": _Error, "description": "`target_table` is reserved."},
                **_UNAVAILABLE},

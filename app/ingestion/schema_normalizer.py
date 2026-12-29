@@ -8,6 +8,9 @@ Validates and normalizes an adapter's output before it enters the gateway layer
   one of DriftEngine's own tables, a PostgreSQL ``pg_*`` name or a reserved word.
 - ``payload``: a non-empty ``dict`` whose top-level keys are safe SQL identifiers, stay
   distinct after lower-casing, and are not ``id``, ``ingested_at`` or a reserved word.
+- every value, at any depth: a number that is kept exactly, and text that PostgreSQL can
+  store (no NUL character, no lone surrogate).  Otherwise the value would be changed, or
+  neither the table nor the dead-letter queue could take the payload.
 
 The table name and the top-level keys come back **lower-cased**, because they become
 unquoted SQL identifiers and PostgreSQL folds those.  Everything after this point (rate
@@ -30,7 +33,7 @@ from app.db.identifiers import (
     is_safe_identifier,
 )
 from app.ingestion.errors import PayloadValidationError
-from app.ingestion.models import NormalizedPayload
+from app.ingestion.models import InexactNumber, NormalizedPayload
 
 __all__ = ["NormalizedPayload", "validate"]
 
@@ -59,6 +62,29 @@ def _normalize_table(table: Any) -> str:
     return table.lower()
 
 
+def _unstorable(value: Any) -> str | None:
+    """Why *value* cannot be stored as sent, or None.  Not recursive: depth is the client's."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, InexactNumber):
+            return ("a number that cannot be stored exactly: it has too many digits, is out of "
+                    "range or is not a number. Send it as a string to keep every digit.")
+        if isinstance(item, dict):
+            stack.extend(item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, str):
+            if "\x00" in item:
+                return "a NUL character (\\u0000), which PostgreSQL cannot store."
+            try:
+                item.encode()
+            except UnicodeEncodeError:
+                return "half of a surrogate pair, which is not valid text."
+    return None
+
+
 def _normalize_keys(payload: dict[Any, Any]) -> dict[str, Any]:
     normalized: dict[str, Any] = {}
     original: dict[str, str] = {}
@@ -84,6 +110,8 @@ def _normalize_keys(payload: dict[Any, Any]) -> dict[str, Any]:
                 f"Payload keys {_shown(original[column])} and {_shown(key)} are the same "
                 "column name: column names are lower-cased."
             )
+        if (reason := _unstorable(value)) is not None:
+            raise PayloadValidationError(f"Payload key {_shown(key)} holds {reason}")
         normalized[column] = value
         original[column] = key
     return normalized

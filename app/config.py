@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     # redis://redis:6379/0.
     redis_url: str = "redis://localhost:6380/0"
 
+    # ── API ───────────────────────────────────────────────────────────────────
+    # Host names the API answers to (the Host header, without the port); any other gets
+    # 400.  "app" is its name inside compose, where Prometheus scrapes it.  "*" allows all.
+    allowed_hosts: list[str] = ["localhost", "127.0.0.1", "app"]
+
     # ── LLM API Keys ─────────────────────────────────────────────────────────
     groq_api_key: str
     gemini_api_key: str
@@ -50,6 +55,11 @@ class Settings(BaseSettings):
     # ── LLM Token Limits ──────────────────────────────────────────────────────
     llm_max_input_tokens: int = 2048
     llm_max_output_tokens: int = 512
+    # Longest wait for one provider's answer, its retries included.  Groq and then Gemini
+    # must fit into INGEST_SYNC_TIMEOUT_S; the SDKs' own limit is up to 10 minutes.
+    llm_timeout_s: float = Field(default=45.0, gt=0)
+    # The same for one attempt of an embedding call (RETRY_MAX_ATTEMPTS attempts).
+    embedding_timeout_s: float = Field(default=10.0, gt=0)
 
     # ── Self-Healing ──────────────────────────────────────────────────────────
     self_heal_max_retries: int = 3

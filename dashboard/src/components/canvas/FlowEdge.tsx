@@ -9,6 +9,7 @@ import {
 import type { Edge, EdgeProps } from '@xyflow/react'
 import { memo } from 'react'
 import type { JSX } from 'react'
+import { EDGE_TYPE_LABELS } from '../../data/pipeline-layout'
 import type { FlowEdgeData } from '../../types'
 
 // Edges whose two handles sit on the SAME side (Top → Top, Bottom → Bottom) are
@@ -22,16 +23,6 @@ const INTERACTION_WIDTH = 20
 const POPUP_GAP = 8 // screen px between the popup and the edge midpoint
 const POPUP_HALF_WIDTH = 128 // half of its max width, plus a margin
 const POPUP_HEADROOM = 90 // closer to the top than this, it opens below the edge
-
-const EDGE_TYPE_LABELS: Readonly<Record<string, string>> = {
-  payload: 'Payload',
-  queue: 'Queue',
-  ddl: 'DDL',
-  semantic: 'Semantic',
-  storage: 'Storage',
-  error: 'Error path',
-  observability: 'Telemetry',
-}
 
 /** Card floating at the midpoint of the selected edge, kept inside the canvas. */
 function EdgePopup({ x, y, data }: { x: number; y: number; data: FlowEdgeData }): JSX.Element {

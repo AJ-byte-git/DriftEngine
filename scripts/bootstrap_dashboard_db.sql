@@ -2,10 +2,10 @@
 -- Run once manually before starting the dashboard for the first time.
 --
 -- Step 1 — create the database:
---   docker compose exec -T db psql -U postgres -c "CREATE DATABASE dashboard_db;"
+--   docker compose -p driftengine exec -T db psql -U etl_user -d etl_db -c "CREATE DATABASE dashboard_db;"
 --
 -- Step 2 — bootstrap the table:
---   docker compose exec -T db psql -U postgres -d dashboard_db \
+--   docker compose -p driftengine exec -T db psql -U etl_user -d dashboard_db \
 --     < scripts/bootstrap_dashboard_db.sql
 
 CREATE TABLE IF NOT EXISTS analysis_sessions (

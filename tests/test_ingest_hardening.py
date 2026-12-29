@@ -244,14 +244,14 @@ class TestValidationWithoutTheGateway:
 
     async def test_ddl_injection_is_not_executed(self, table, canary):
         job = await _run_past_the_gateway(table, {_ddl_injection(canary): "x"})
-        assert job["terminal_status"] == "PENDING_REVIEW"
+        assert job["terminal_status"] == "DLQ"
         assert "exactly one SQL statement" in job["terminal_reason"]
         assert await _exists(canary)
         assert await _columns(table) == ["id", "ingested_at"]
 
     async def test_second_subcommand_is_not_executed(self, table):
         job = await _run_past_the_gateway(table, {"note TEXT, ADD COLUMN extra": "x"})
-        assert job["terminal_status"] == "PENDING_REVIEW"
+        assert job["terminal_status"] == "DLQ"
         assert await _columns(table) == ["id", "ingested_at"]
 
     async def test_insert_injection_is_not_executed(self, table, no_llm):
@@ -261,7 +261,7 @@ class TestValidationWithoutTheGateway:
 
     async def test_upper_case_key_fails_loudly_instead_of_storing_null(self, table):
         job = await _run_past_the_gateway(table, {"userName": "alice"})
-        assert job["terminal_status"] == "PENDING_REVIEW"
+        assert job["terminal_status"] == "DLQ"
         assert await _query(f"SELECT count(*) FROM {table}") == [(0,)]
 
     async def test_upper_case_table_fails_loudly(self, table):
@@ -284,7 +284,7 @@ class TestValidationWithoutTheGateway:
                             AsyncMock(return_value=ddl.format(t=table, c=canary)))
         r = await client.post(
             "/ingest/sync", json={"table": table, "payload": {"meta": {"a": 1}}})
-        assert r.json()["terminal_status"] == "PENDING_REVIEW"
+        assert r.json()["terminal_status"] == "DLQ"
         assert await _columns(canary) == ["id"]
         assert await _columns(table) == ["id", "ingested_at"]
 
@@ -437,3 +437,28 @@ def test_check_target_table():
     for bad in ("Orders", "", None, 5, "a\n", "a" * 64, "ingestion_jobs", "pg_stat"):
         with pytest.raises(ValueError):
             check_target_table(bad)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# A web page on another origin
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestForeignWebPage:
+
+    @pytest.mark.parametrize("host, status", [
+        ("localhost:8000", 200), ("127.0.0.1:8000", 200), ("app:8000", 200),
+        ("evil.example", 400), ("evil.example:8000", 400), ("localhost.evil.example", 400),
+    ])
+    async def test_host_header(self, client, host, status):
+        """DNS rebinding: the page's own host name resolves to 127.0.0.1."""
+        assert (await client.get("/openapi.json", headers={"Host": host})).status_code == status
+
+    @pytest.mark.parametrize("headers", [
+        {}, {"Content-Type": "text/plain"}, {"Content-Type": "application/x-www-form-urlencoded"}])
+    async def test_analysis_needs_a_json_content_type(self, client, headers, monkeypatch):
+        """Without one there is no CORS preflight, and every call costs Gemini quota."""
+        monkeypatch.setattr(dashboard, "get_pool", lambda: pytest.fail("the analysis ran"))
+        response = await client.post(
+            "/dashboard/analysis", headers=headers,
+            content=b'{"databases_in_context": [], "tables_in_context": []}')
+        _assert_detail_only(response, 415)

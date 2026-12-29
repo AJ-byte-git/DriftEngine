@@ -7,8 +7,6 @@ Provides:
   - db_conn         : psycopg3 AsyncConnection to the test DB (auto-rollback per test)
   - drop_table      : helper that drops a named table inside the test transaction
   - mock_embed      : patches app.semantic.embeddings.embed to return [0.1]*768
-  - mock_llm        : patches all three LLM call functions in llm_agent.py to return
-                      a configurable canned DDL/SQL string
   - full_db_conn    : non-rollback connection used for integration tests that need
                       committed state across multiple graph nodes
   - _isolate_redis  : AUTOUSE — every test runs with settings.redis_url pointed at
@@ -282,6 +280,14 @@ _SYSTEM_TABLE_DDLS = [
     CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_table_status
         ON ingestion_jobs (target_table, status)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS ingestion_job_writes (
+        job_id     TEXT        PRIMARY KEY,
+        outcome    TEXT        NOT NULL,
+        detail     TEXT        NOT NULL,
+        written_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
 ]
 
 
@@ -331,111 +337,3 @@ def mock_embed_unavailable():
         new=AsyncMock(side_effect=EmbeddingUnavailableError("mocked unavailable")),
     ) as mock:
         yield mock
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# mock_llm — no real Groq or Gemini LLM calls
-# ═══════════════════════════════════════════════════════════════════════════════
-
-class MockLLM:
-    """Configurable mock LLM that returns canned responses.
-
-    Attributes:
-        nested_ddl_response:   Returned by generate_nested_ddl()
-        conflict_ddl_response: Returned by generate_conflict_ddl()
-        self_heal_response:    Returned by generate_self_heal_sql()
-
-    All responses default to a valid ALTER TABLE ADD COLUMN TEXT statement.
-    Override per-test by setting the attributes.
-    """
-
-    def __init__(self):
-        self.nested_ddl_response: str = (
-            "ALTER TABLE {table} ADD COLUMN {col} JSONB"
-        )
-        self.conflict_ddl_response: str = (
-            "ALTER TABLE {table} ALTER COLUMN {col} TYPE TEXT"
-        )
-        self.self_heal_response: str = (
-            "INSERT INTO {table} ({cols}) VALUES ({placeholders}) RETURNING id"
-        )
-        # Call counts for assertion in tests
-        self.nested_ddl_calls: int = 0
-        self.conflict_ddl_calls: int = 0
-        self.self_heal_calls: int = 0
-
-    def set_nested_ddl(self, response: str) -> "MockLLM":
-        self.nested_ddl_response = response
-        return self
-
-    def set_conflict_ddl(self, response: str) -> "MockLLM":
-        self.conflict_ddl_response = response
-        return self
-
-    def set_self_heal(self, response: str) -> "MockLLM":
-        self.self_heal_response = response
-        return self
-
-
-@pytest.fixture()
-def mock_llm():
-    """Patch all three LLM call functions in llm_agent.py.
-
-    Returns a MockLLM instance so tests can:
-      - configure per-call canned responses
-      - assert call counts
-
-    No real Groq or Gemini calls are made.
-
-    Usage::
-
-        def test_something(mock_llm):
-            mock_llm.set_nested_ddl("ALTER TABLE orders ADD COLUMN tags JSONB")
-            # generate_nested_ddl() returns the configured string
-    """
-    llm = MockLLM()
-
-    async def _nested_ddl(table_name, item, schema_columns, rag_examples):
-        llm.nested_ddl_calls += 1
-        col = item.column_name
-        return f"ALTER TABLE {table_name} ADD COLUMN {col} JSONB"
-
-    async def _conflict_ddl(table_name, item, schema_columns, rag_examples):
-        llm.conflict_ddl_calls += 1
-        col = item.column_name
-        return f"ALTER TABLE {table_name} ALTER COLUMN {col} TYPE TEXT"
-
-    async def _self_heal(table_name, schema_columns, failed_sql,
-                         pg_error_message, pg_traceback, rag_examples):
-        llm.self_heal_calls += 1
-        cols = ", ".join(
-            c.split(":")[0].strip() for c in schema_columns
-            if c.split(":")[0].strip() not in ("id", "ingested_at")
-        )
-        placeholders = ", ".join(["%s"] * len(schema_columns))
-        return (
-            f"INSERT INTO {table_name} ({cols}) "
-            f"VALUES ({placeholders}) RETURNING id"
-        )
-
-    with patch("app.agent.llm_agent.generate_nested_ddl",
-               new=AsyncMock(side_effect=_nested_ddl)), \
-         patch("app.agent.llm_agent.generate_conflict_ddl",
-               new=AsyncMock(side_effect=_conflict_ddl)), \
-         patch("app.agent.llm_agent.generate_self_heal_sql",
-               new=AsyncMock(side_effect=_self_heal)):
-        yield llm
-
-
-@pytest.fixture()
-def mock_llm_unavailable():
-    """Patch all LLM calls to raise LLMUnavailableError."""
-    from app.agent.llm_agent import LLMUnavailableError
-    err = LLMUnavailableError("mocked LLM unavailable")
-    with patch("app.agent.llm_agent.generate_nested_ddl",
-               new=AsyncMock(side_effect=err)), \
-         patch("app.agent.llm_agent.generate_conflict_ddl",
-               new=AsyncMock(side_effect=err)), \
-         patch("app.agent.llm_agent.generate_self_heal_sql",
-               new=AsyncMock(side_effect=err)):
-        yield
