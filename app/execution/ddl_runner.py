@@ -3,7 +3,7 @@ app/execution/ddl_runner.py
 ────────────────────────────
 Transactional DDL execution and schema_migration_log writes.
 
-Rules (from AGENT.md ## ExecutionAgent Node):
+Rules (docs/architecture/guide.md § ExecutionAgent Node):
 - Wrap DDL in BEGIN; ... COMMIT; — explicit transaction, never autocommit=True.
 - On success: write to schema_migration_log including semantic_note and rag_context_used.
 - On exception: ROLLBACK, raise DDLExecutionError.

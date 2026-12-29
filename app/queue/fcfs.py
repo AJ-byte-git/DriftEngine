@@ -3,10 +3,10 @@ app/queue/fcfs.py
 ──────────────────
 Per-table FCFS (First-Come-First-Served) concurrency queue.
 
-Rules (from AGENT.md):
+Rules (docs/architecture/guide.md § Concurrency):
 - One asyncio.Lock per table name, stored in a module-level dict.
-- Lock scope: InspectorAgent → DDLAgent → ValidationAgent → DDL execution.
-- Lock released BEFORE INSERT execution — INSERT does not need serialization.
+- Lock scope: the worker holds it for the whole graph run of a job
+  (app/workers/graph_worker.py).
 - Queued requests re-run InspectorAgent after acquiring the lock, because the
   preceding migration may have already resolved the drift.
 - Never remove the FCFS lock scope — correctness over throughput.
@@ -14,9 +14,8 @@ Rules (from AGENT.md):
 
 Interface:
     async with table_lock(table_name):
-        # InspectorAgent → DDL → Validation → DDL execution
+        # run the graph for one job
         ...
-    # Lock released here — INSERT runs outside the lock
 
 The lock dict is module-level so it is shared across all requests within the
 same process. This is intentional — per-process serialization is the goal.

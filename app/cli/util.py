@@ -1,7 +1,7 @@
 """
 app/cli/util.py
 ───────────────
-Helpers shared by the read-only commands (cli-agent.md §4–§5, cli-spec.md §6):
+Helpers shared by the read-only commands (cli-spec.md §6):
 
   • validate_table_name — the one identifier check, used by every command
   • fmt_age / fmt_duration — "2m ago", "5.1s"
@@ -315,7 +315,7 @@ def command_errors(
     quiet: bool = False,
     interrupted: Callable[[], str] | None = None,
 ) -> Iterator[None]:
-    """The standard CLI error policy (cli-agent.md §4) around a block.
+    """The standard CLI error policy (cli-spec.md §6) around a block.
 
     CliError / any other exception → one-line error on stderr (``{"error": …}``
     with --json), exit 1.  No traceback ever reaches the user.

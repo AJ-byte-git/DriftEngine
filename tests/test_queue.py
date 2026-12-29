@@ -3,7 +3,7 @@ tests/test_queue.py
 ────────────────────
 Tests for app/queue/fcfs.py — FCFS per-table concurrency queue.
 
-Coverage targets (from AGENT.md ## Testing Expectations):
+Coverage targets (docs/architecture/guide.md § Testing Expectations):
   ✓ Two concurrent coroutines on the same table serialize
     (second waits until first releases)
   ✓ Different tables do not block each other

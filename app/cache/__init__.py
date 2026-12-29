@@ -15,8 +15,7 @@ nothing here may stop the application from starting or serving when Redis is dow
 Retry (plan.md § Layer 7): idempotent data helpers may retry transient Redis
 errors (``TRANSIENT_REDIS_ERRORS``) with ``app.resilience.retry``.
 Non-idempotent commands (INCR, XADD, SET NX, ...) must not be wrapped.
-``ping_redis()`` is a health probe and is deliberately **not** retried (master
-decision 25): one attempt, bounded by ``_PING_TIMEOUT_SECONDS``.
+``ping_redis()`` is a health probe and is deliberately **not** retried: one attempt, bounded by ``_PING_TIMEOUT_SECONDS``.
 
 Host port for the driftengine Redis container is 6380 — never 6379 (foreign).
 """

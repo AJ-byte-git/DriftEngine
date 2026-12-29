@@ -8,7 +8,7 @@ Assembles all three semantic layers into a SemanticContext:
   Layer 2 — pgvector RAG retrieval (from vector_store.search_similar)
   Layer 3 — cross-table graph hints (from semantic_graph.py)
 
-Rules (from AGENT.md ## SemanticAnalysisAgent Node):
+Rules (docs/architecture/guide.md § SemanticAnalysisAgent Node):
 - Embed context string: "{table}.{col}: {drift_type} value_sample: {sample}"
 - Query vector_drift_memory with cosine similarity
 - Return top-K as list[RAGExample]

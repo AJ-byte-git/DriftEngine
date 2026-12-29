@@ -39,7 +39,7 @@ TEST_DSN = os.getenv(
     "postgresql://etl_user:etl_pass@localhost:5433/etl_test",
 )
 
-# ── Test Redis (Amendment A7 / decision 23) ───────────────────────────────────
+# ── Test Redis (plan.md Amendment A7) ─────────────────────────────────────────
 TEST_REDIS_URL = os.getenv("TEST_REDIS_URL", "redis://localhost:6380/15")
 
 _log = logging.getLogger(__name__)

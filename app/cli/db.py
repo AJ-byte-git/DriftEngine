@@ -5,7 +5,7 @@ CLI-scoped async connection pool.
 Separate from app/db/connection.py — never interfere with the app pool.
 Pool sizing: min=1, max=3 (CLI is single-operation, not concurrent).
 
-The pool is READ-ONLY (master decision 31): it connects through
+The pool is READ-ONLY: it connects through
 ``settings.effective_replica_dsn`` with ``default_transaction_read_only=on``,
 the same pattern as the app's replica pool, so any write attempted through
 ``get_cli_conn()`` fails with SQLSTATE 25006.  Write commands go over HTTP.

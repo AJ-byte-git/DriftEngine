@@ -3,7 +3,7 @@ app/semantic/vector_store.py
 ─────────────────────────────
 pgvector read/write via psycopg3.
 
-Public interface (from AGENT.md ## Semantic Layer Contracts):
+Public interface (docs/architecture/guide.md § Semantic Layer Contracts):
 
     async def write_embedding(embedding, content, record_type, metadata, db_conn) -> None
     async def search_similar(embedding, record_type_filter, top_k, db_conn) -> list[dict]
@@ -99,7 +99,7 @@ async def search_similar(
     Uses cosine distance (<=> operator). Returns results ordered by
     similarity score descending (most similar first).
 
-    SQL (from AGENT.md ## Semantic Layer Contracts):
+    SQL (docs/architecture/guide.md § Semantic Layer Contracts):
         SELECT content, record_type, metadata,
                1 - (embedding <=> $1::vector) AS similarity_score
         FROM vector_drift_memory

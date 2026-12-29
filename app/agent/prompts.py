@@ -3,7 +3,7 @@ app/agent/prompts.py
 ─────────────────────
 All LLM prompt templates — single source of truth.
 
-Rules (from AGENT.md ## Prompt Engineering Guidelines):
+Rules (docs/architecture/guide.md § Prompt Engineering Guidelines):
 - Named constants only — never inline strings in other modules.
 - Never remove "No explanation. No markdown." instruction.
 - Always include {schema_snapshot} — LLM must know current schema.

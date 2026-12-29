@@ -102,7 +102,7 @@ export const LAYER_LABELS: Readonly<Record<NodeLayer, string>> = {
   observability: 'Observability',
 }
 
-/** Node size in px — the NodeCard contract (agent doc §4.2). */
+/** Node size in px — the NodeCard contract. */
 const NODE_WIDTH = 180
 const NODE_HEIGHT = 72
 
@@ -119,7 +119,7 @@ export const PIPELINE_NODES: Node<CanvasNodeData>[] = graph.nodes.map((n) => {
     type: n.type,
     position,
     // The canvas is controlled and never reports measurements back, so the
-    // MiniMap needs the (fixed, §4.2) node size up front to draw the nodes.
+    // MiniMap needs the (fixed) node size up front to draw the nodes.
     initialWidth: NODE_WIDTH,
     initialHeight: NODE_HEIGHT,
     // Each node is a button for keyboard and screen reader users. The label says

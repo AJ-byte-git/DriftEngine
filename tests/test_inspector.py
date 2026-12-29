@@ -3,7 +3,7 @@ tests/test_inspector.py
 ────────────────────────
 Tests for the Inspector module.
 
-Coverage targets (from AGENT.md ## Testing Expectations):
+Coverage targets (docs/architecture/guide.md § Testing Expectations):
   ✓ All 5 DriftTypes (NO_DRIFT, NEW_SCALAR, NEW_NESTED, TYPE_WIDENING, TYPE_CONFLICT)
   ✓ bool-before-int ordering in type inference
   ✓ None value skipping (no DriftItem produced)

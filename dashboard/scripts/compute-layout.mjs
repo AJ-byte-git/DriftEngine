@@ -11,7 +11,7 @@
 // dagre is a devDependency used ONLY by this script. It is never imported from
 // src/ and must not appear in dist/.
 //
-// ── Layout (horizontal, decision 37) ────────────────────────────────────────
+// ── Layout (horizontal) ─────────────────────────────────────────────────────
 //
 //   MAIN BAND  one left → right strip, dagre `rankdir: 'LR'`:
 //       Sources → Source Router → Rate Limiter → Idempotency → Backpressure →
@@ -40,7 +40,7 @@ import dagre from '@dagrejs/dagre'
 
 // ── TUNABLE CONSTANTS ───────────────────────────────────────────────────────
 
-/** Node size in px. Fixed by the node contract (agent doc §4.2). */
+/** Node size in px. Fixed by the node contract (NodeCard). */
 const NODE_W = 180
 const NODE_H = 72
 

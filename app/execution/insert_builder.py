@@ -3,7 +3,7 @@ app/execution/insert_builder.py
 ────────────────────────────────
 Explicit column-mapped INSERT construction.
 
-Rules (from AGENT.md ## INSERT Construction Contract):
+Rules (docs/architecture/guide.md § INSERT Construction Contract):
 - ALWAYS re-query information_schema.columns after any DDL commit — never snapshot.
 - Order columns by ordinal_position.
 - Exclude id, ingested_at from the INSERT column list.

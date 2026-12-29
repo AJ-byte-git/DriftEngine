@@ -3,7 +3,7 @@ tests/test_rule_engine.py
 ──────────────────────────
 Tests for app/agent/rule_engine.py.
 
-Coverage targets (from AGENT.md ## Testing Expectations):
+Coverage targets (docs/architecture/guide.md § Testing Expectations):
   ✓ All 8 rule-based DDL mappings:
       1. NEW_SCALAR → TEXT (raw inference)
       2. NEW_SCALAR → BIGINT (raw inference)

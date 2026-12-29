@@ -3,7 +3,7 @@ app/inspector/presence.py
 ──────────────────────────
 column_presence_log upserts and stale column flagging.
 
-Rules (from AGENT.md):
+Rules (docs/architecture/guide.md § InspectorAgent Node):
 - Updates column_presence_log only — no writes to schema_migration_log or user tables.
 - Stale threshold read from app/config.settings.stale_column_threshold.
 - Columns absent for >= threshold consecutive runs → status STALE_COLUMN_CANDIDATE.

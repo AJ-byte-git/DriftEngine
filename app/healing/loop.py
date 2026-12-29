@@ -3,7 +3,7 @@ app/healing/loop.py
 ────────────────────
 RAG-informed self-healing retry loop with DLQ routing on exhaustion.
 
-Loop (from AGENT.md ## HealingAgent Node):
+Loop (docs/architecture/guide.md § HealingAgent Node):
   1. Embed execution_error.pg_error_message
   2. Query vector_drift_memory for similar DLQ_RECORD entries (top-3)
   3. Inject RAG examples into PROMPT_SELF_HEAL
@@ -38,7 +38,7 @@ Rules:
     connection is nevertheless already in a failed transaction, writes on a
     fresh pool connection.  If the write still fails: CRITICAL log (table,
     reason, payload hash) and terminal_reason starts with "DLQ_WRITE_FAILED:".
-    write_dlq is never retried (decision 25) and raises only JobAlreadyWrittenError.
+    write_dlq is never retried and raises only JobAlreadyWrittenError.
   - A job stores its payload once: the DLQ row or the healed row is committed together
     with the job's marker (app/db/job_writes.py).
 """
@@ -137,7 +137,7 @@ async def write_dlq(
     Returns:
         True if the row was written.  False if it could not be (CRITICAL is
         logged); callers then mark terminal_reason via dlq_terminal_reason().
-        Is never retried (a write — decision 25).
+        Is never retried (it is a write).
 
     Raises:
         JobAlreadyWrittenError: an earlier run of the job stored the payload; no

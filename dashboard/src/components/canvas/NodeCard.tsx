@@ -66,7 +66,7 @@ const HANDLE_STYLE = {
 } as const
 
 /**
- * Shared body of the four canvas node types (agent doc §4.2): 180 × 72, 10 px
+ * Shared body of the four canvas node types: 180 × 72, 10 px
  * radius, 20 px icon, 14 px label, 11 px sublabel.
  *
  * Handle convention (all invisible, none connectable): the DEFAULT target is on

@@ -3,7 +3,7 @@ tests/test_validation.py
 ─────────────────────────
 Tests for the Validation Layer (Phase 6).
 
-Coverage targets (from AGENT.md ## Testing Expectations):
+Coverage targets (docs/architecture/guide.md § Testing Expectations):
   Syntax (syntax.py — pure, no DB):
     ✓ Valid ALTER TABLE ADD COLUMN passes
     ✓ Valid ALTER TABLE ALTER COLUMN TYPE passes

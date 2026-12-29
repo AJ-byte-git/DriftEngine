@@ -3,7 +3,7 @@ tests/test_semantic.py
 ───────────────────────
 Tests for the Semantic Layer (Phase 4).
 
-Coverage targets (from AGENT.md ## Testing Expectations):
+Coverage targets (docs/architecture/guide.md § Testing Expectations):
   Layer 1 — naming_conventions.py:
     ✓ Each of the 10 pattern groups returns correct type override
     ✓ No match returns None
@@ -604,7 +604,7 @@ class TestSemanticGraph:
     async def test_no_self_referential_hints(self, db_conn):
         """get_graph_hints() never returns a hint where source_table == related_table.
 
-        Covers both guards (HANDOFF Entry 14):
+        Covers both guards:
           1. loop guard   — ``candidate_table != target_table`` in the _id heuristic
           2. return filter — ``h.source_table != h.related_table`` before return
         """

@@ -3,7 +3,7 @@ app/agent/rule_engine.py
 ─────────────────────────
 Rule-based DDL generation — no LLM, no imports from llm_agent.py.
 
-Rules (from AGENT.md ## DDLAgent Node):
+Rules (docs/architecture/guide.md § DDLAgent Node):
 - Handles NEW_SCALAR and TYPE_WIDENING drift items only.
 - NEW_NESTED and TYPE_CONFLICT are routed to llm_agent.py (never here).
 - Layer 1 type overrides from SemanticContext take precedence over raw inference.

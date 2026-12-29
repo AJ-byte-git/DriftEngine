@@ -3,7 +3,7 @@ app/inspector/catalog.py
 ─────────────────────────
 Live schema queries and user-table bootstrap.
 
-Rules (from AGENT.md):
+Rules (docs/architecture/guide.md § InspectorAgent Node):
 - Query ONLY information_schema.columns and information_schema.tables — never pg_catalog.
 - Table bootstrap uses CREATE TABLE IF NOT EXISTS — never routed through ValidationAgent.
 - All DB access via the pool from app/db/connection.py — no module-level connections.

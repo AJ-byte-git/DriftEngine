@@ -1,8 +1,7 @@
 // The three simulations played on the Pipeline canvas. Nothing here calls the
 // API: the steps and their notes are fixed examples.
 //
-// Numbering follows dashboard-spec.md §7.E: Step 0 is the source node. The notes
-// describe the code in app/, not the spec, where the two differ.
+// Step 0 is the source node. The notes describe the code in app/.
 
 import type { Scenario, ScenarioStep } from '../types'
 import { PIPELINE_EDGES, PIPELINE_NODES } from './pipeline-layout'
@@ -123,7 +122,7 @@ export const FLAT_JSON_STEPS: ScenarioStep[] = [
   ),
 ]
 
-/** dashboard-spec.md §7.E: a new nested object, semantic layer and LLM. */
+/** A new nested object: semantic layer and LLM. */
 export const NESTED_JSON_STEPS: ScenarioStep[] = [
   step(
     'Source B ingests payload',

@@ -4,7 +4,7 @@ app/inspector/drift.py
 DriftType enum, DriftItem / DriftReport dataclasses, Python→PostgreSQL type
 inference, and the safe type-widening matrix.
 
-Rules (from AGENT.md ## InspectorAgent Node):
+Rules (docs/architecture/guide.md § InspectorAgent Node):
 - bool must be checked BEFORE int (bool is a subclass of int in Python).
 - None values → skip, produce no DriftItem.
 - A value the existing column holds exactly is not drift (column_fit.py), whatever its

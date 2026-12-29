@@ -3,7 +3,7 @@ tests/test_insert_builder.py
 ─────────────────────────────
 Tests for app/execution/insert_builder.py and app/execution/query_runner.py.
 
-Coverage targets (from AGENT.md ## Testing Expectations):
+Coverage targets (docs/architecture/guide.md § Testing Expectations):
   ✓ All columns present in payload → all bound correctly
   ✓ Some columns absent from payload → None bound for missing columns
   ✓ Correct positional parameter order (ordinal_position from information_schema)

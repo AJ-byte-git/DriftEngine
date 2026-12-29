@@ -77,7 +77,7 @@ async def _list_impl(status: str, limit: int, json_out: bool) -> None:
         async with get_cli_conn() as conn:
             rows = await fetch_all(conn, query, params)
     except psycopg.errors.UndefinedTable:
-        # Graceful degradation (cli-agent.md §7): the table predates this database.
+        # Graceful degradation: the table predates this database.
         emit(
             json_out,
             [],

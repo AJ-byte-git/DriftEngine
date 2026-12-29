@@ -3,7 +3,7 @@ tests/test_memory_agent.py
 ───────────────────────────
 Tests for app/graph/nodes/memory_node.py.
 
-Coverage targets (from AGENT.md ## Testing Expectations):
+Coverage targets (docs/architecture/guide.md § Testing Expectations):
   ✓ SUCCESS writes all 3 record types (DRIFT_EVENT, SCHEMA_SNAPSHOT, VALIDATED_DDL)
   ✓ DLQ writes DLQ_RECORD + DRIFT_EVENT with outcome "DLQ"
   ✓ PENDING_REVIEW writes DRIFT_EVENT with outcome "PENDING_REVIEW"
