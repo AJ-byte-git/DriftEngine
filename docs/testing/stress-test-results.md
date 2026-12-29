@@ -27,7 +27,7 @@ The LLM and embedding providers were fakes, so that failures could be caused on 
 
 | Scenario | Result |
 |---|---|
-| The same record as `flat_json`, `nested_json` and `event_stream` gives the same row | passed |
+| The same record as `flat_json`, `nested_json` and `key_value` gives the same row | passed |
 | A number that JSON parsing would round gets 422 in all three formats | passed |
 | Jobs spread over 4 workers; all jobs of one table go to one worker | passed |
 | 12 concurrent payloads for one table: 12 rows, one ALTER per new column | passed |
