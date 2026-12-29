@@ -1207,14 +1207,12 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 |---|---|
 | [`docs/architecture/guide.md`](docs/architecture/guide.md) | Architecture and contributor guide — node contracts, GraphState, safety invariants |
 | [`docs/extended-features/plan.md`](docs/extended-features/plan.md) | Full extended architecture specification — all 9 layers, implementation phases, decision log |
-| [`docs/testing/testing-plan.md`](docs/testing/testing-plan.md) | Unit and integration testing plan across all layers |
 | [`docs/testing/scenario-tests.md`](docs/testing/scenario-tests.md) | 7 live scenario test definitions with expected assertions |
 | [`docs/testing/stress-test-plan.md`](docs/testing/stress-test-plan.md) | 50-payload SaaS stress test plan (Phases A–D) |
 | [`docs/testing/stress-test-results.md`](docs/testing/stress-test-results.md) | Results of the integration scenarios and of the stress test |
 | [`docs/extended-features/cli-spec.md`](docs/extended-features/cli-spec.md) | The `driftengine` command line: commands, output, exit codes |
 | [`docs/setup/setup.md`](docs/setup/setup.md) | Local development setup, Docker Compose, environment variables |
 | [`docs/operations/demo.md`](docs/operations/demo.md) | Live demo guide — all scenarios, payloads, curl commands, dashboard walkthrough |
-| [`docs/operations/demo-ready.md`](docs/operations/demo-ready.md) | Demo readiness checklist and system status verification |
 | [`docs/operations/dashboard.md`](docs/operations/dashboard.md) | Dashboard frontend documentation |
 | [`docs/operations/dependency-reduction.md`](docs/operations/dependency-reduction.md) | Why the local embedding fallback was removed |
 
