@@ -55,6 +55,11 @@ class Settings(BaseSettings):
     # ── LLM Token Limits ──────────────────────────────────────────────────────
     llm_max_input_tokens: int = 2048
     llm_max_output_tokens: int = 512
+    # Longest wait for one provider's answer, its retries included.  Groq and then Gemini
+    # must fit into INGEST_SYNC_TIMEOUT_S; the SDKs' own limit is up to 10 minutes.
+    llm_timeout_s: float = Field(default=45.0, gt=0)
+    # The same for one attempt of an embedding call (RETRY_MAX_ATTEMPTS attempts).
+    embedding_timeout_s: float = Field(default=10.0, gt=0)
 
     # ── Self-Healing ──────────────────────────────────────────────────────────
     self_heal_max_retries: int = 3

@@ -46,6 +46,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 
 from app.agent.prompts import PROMPT_NESTED_DDL, PROMPT_SELF_HEAL, PROMPT_TYPE_CONFLICT
 from app.config import settings
@@ -157,7 +158,7 @@ async def _call_groq(prompt: str) -> str:
     from groq import Groq, RateLimitError  # noqa: PLC0415
 
     loop = asyncio.get_event_loop()
-    client = Groq(api_key=settings.groq_api_key)
+    client = Groq(api_key=settings.groq_api_key, timeout=settings.llm_timeout_s)
 
     def _run() -> str:
         response = client.chat.completions.create(
@@ -199,6 +200,8 @@ async def _call_gemini(prompt: str) -> str:
         raise LLMMissingKeyError("GEMINI_API_KEY is empty — Gemini not called")
 
     import google.generativeai as genai  # noqa: PLC0415
+    from google.api_core import exceptions as gexc  # noqa: PLC0415
+    from google.api_core.retry import Retry, if_exception_type  # noqa: PLC0415
 
     genai.configure(api_key=settings.gemini_api_key)
     loop = asyncio.get_event_loop()
@@ -211,6 +214,14 @@ async def _call_gemini(prompt: str) -> str:
                 max_output_tokens=settings.llm_max_output_tokens,
                 temperature=0,
             ),
+            # As the SDK does by default, but not for 10 minutes: the thread would go on
+            # retrying, and using up the quota, long after _within_limit has given up.
+            request_options={
+                "timeout": settings.llm_timeout_s,
+                "retry": Retry(predicate=if_exception_type(gexc.ServiceUnavailable),
+                               initial=1.0, maximum=10.0, multiplier=1.3,
+                               timeout=settings.llm_timeout_s),
+            },
         )
         return response.text or ""
 
@@ -218,6 +229,19 @@ async def _call_gemini(prompt: str) -> str:
 
 
 # ── Core invocation ───────────────────────────────────────────────────────────
+
+async def _within_limit(call: Callable[[str], Awaitable[str]], prompt: str) -> str:
+    """``await call(prompt)`` for at most ``llm_timeout_s``.
+
+    A provider that never answers would otherwise block the worker, and every table
+    assigned to it, and its breaker would not see a failure.
+    """
+    try:
+        return await asyncio.wait_for(call(prompt), settings.llm_timeout_s)
+    except asyncio.TimeoutError as exc:
+        raise TimeoutError(
+            str(exc) or f"no answer within {settings.llm_timeout_s:g} s") from exc
+
 
 async def _invoke_llm(prompt: str, call_type: str = "other") -> str:
     """Invoke LLM with Groq → Gemini fallover. Returns cleaned SQL string.
@@ -232,7 +256,7 @@ async def _invoke_llm(prompt: str, call_type: str = "other") -> str:
     try:
         async with breaker("groq"):
             with metrics.llm_call("groq", call_type, missing_key=(LLMMissingKeyError,)) as call:
-                raw = await _call_groq(prompt)
+                raw = await _within_limit(_call_groq, prompt)
                 call.outcome = "success" if _strip_fences(raw) else "empty"
     except CircuitOpenError:
         metrics.record_llm("groq", call_type, "circuit_open")
@@ -255,7 +279,7 @@ async def _invoke_llm(prompt: str, call_type: str = "other") -> str:
         async with breaker("gemini_llm"):
             with metrics.llm_call(
                     "gemini_llm", call_type, missing_key=(LLMMissingKeyError,)) as call:
-                raw = await _call_gemini(prompt)
+                raw = await _within_limit(_call_gemini, prompt)
                 call.outcome = "success" if _strip_fences(raw) else "empty"
     except CircuitOpenError:
         metrics.record_llm("gemini_llm", call_type, "circuit_open")
