@@ -8,6 +8,7 @@ from rich.text import Text
 
 from app.cli.output import cprint, print_fields, print_records
 from app.cli.util import CliError, command_errors, emit, run_command, status_text
+from app.db.metadata_tables import SYSTEM_TABLES
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -169,15 +170,7 @@ def _render(result: dict) -> None:
 
 # ── system stats ─────────────────────────────────────────────────────────────
 # The queries are COPIED from app/routers/dashboard.py dashboard_stats() (the
-# router is never imported).  One deliberate difference: `ingestion_jobs` (added
-# by B1, after that query was written) is excluded from the user-table count, as
-# it is a system table.  Output keys match the dashboard's /dashboard/stats JSON.
-
-_SYSTEM_TABLES = (
-    "schema_migration_log", "dlq_ingestion_failures", "column_presence_log",
-    "vector_drift_memory", "vector_semantic_graph", "analysis_sessions",
-    "ingestion_jobs",
-)
+# router is never imported). Output keys match the dashboard's /dashboard/stats JSON.
 
 _STATS_QUERIES: tuple[tuple[str, str, tuple], ...] = (
     (
@@ -189,7 +182,7 @@ _STATS_QUERIES: tuple[tuple[str, str, tuple], ...] = (
           AND table_type = 'BASE TABLE'
           AND table_name <> ALL(%s)
         """,
-        (list(_SYSTEM_TABLES),),
+        (list(SYSTEM_TABLES),),
     ),
     ("total_migrations", "SELECT COUNT(*) FROM schema_migration_log", ()),
     (
