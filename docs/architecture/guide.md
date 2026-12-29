@@ -391,7 +391,7 @@ Layer 1 is pure functions — no I/O, no imports from DB modules. Apply only to 
 **Layer 3 — semantic graph (`semantic_graph.py`):**
 - Query `vector_semantic_graph` for `source_table = target_table` OR `related_table = target_table`
 - Also check for FK candidates: if any drift column ends with `_id`, query for tables where a column named `id` exists
-- Return `list[GraphHint]` — empty list if none found
+- Return `list[GraphHint]` — empty list if none found. Only `INFERRED_FK` hints are produced today: `infer_shared_prefix_hints` is not called, and nothing creates `NAMING_PATTERN`
 - Do not write to `vector_semantic_graph` here — writing is MemoryAgent's job
 - **Self-referential FK guard (mandatory):** Before returning any `GraphHint`, filter out entries where `source_table == related_table`. Every bootstrapped table has an `id` PK column — without this guard, `orders.order_id` produces a false-positive `INFERRED_FK` hint back to `orders.id`. This guard must be in place at all times:
 ```python

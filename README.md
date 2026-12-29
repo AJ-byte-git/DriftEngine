@@ -148,7 +148,7 @@ The dashboard database (Analysis page only) and the test setup are in [setup](do
 | **Schema Drift Detection** | Compares incoming JSON payload keys and inferred types against live `information_schema.columns` |
 | **Rule-Based DDL Generation** | Generates `ALTER TABLE` statements for clean scalar drift without LLM involvement |
 | **LLM-Assisted Reasoning** | Calls Groq / Gemini for nested/complex types, type conflicts, and self-healing — informed by RAG context |
-| **Cross-Table Semantic Awareness** | Infers FK relationships and naming pattern links across tables, surfaced as schema suggestions |
+| **Cross-Table Semantic Awareness** | Infers likely foreign keys across tables from `*_id` column names, recorded as suggestions |
 | **JSONB Fallback** | Routes nested arrays and volatile objects to PostgreSQL JSONB columns |
 | **Safe Type Widening** | Automatically promotes compatible types (e.g. INT → BIGINT, VARCHAR → TEXT), only when the column cannot hold the value |
 | **Type Conflict Review** | A type change proposed by the LLM is recorded as `PENDING_REVIEW` and runs only when a person approves it; the payload goes to the dead-letter queue. A rejected change is not proposed again |
@@ -521,9 +521,9 @@ Embeds current drift context, queries `vector_drift_memory` via pgvector cosine 
 
 Queries `vector_semantic_graph` for inferred relationships between the current table and other known tables:
 
-- **FK pattern:** `orders.customer_id (BIGINT)` + `customers.id (BIGINT PK)` → `INFERRED_FK`
-- **Naming prefix:** `order_items.order_id` + `orders.id` → `NAMING_PATTERN`
-- **Shared prefix:** Tables `order_items` and `order_events` → `SHARED_PREFIX`
+- **FK pattern:** `orders.customer_id` + a table `customer` or `customers` with an `id` column → `INFERRED_FK` (confidence 0.75)
+
+This is the only relationship produced today: `NAMING_PATTERN` and `SHARED_PREFIX` are defined, but nothing creates them.
 
 Relationships stored with confidence (0.0–1.0). Surfaced in `schema_migration_log.semantic_note`. **Never auto-enforced** — human review required before any FK constraint is added.
 
@@ -1195,9 +1195,9 @@ A `SELECT 1` liveness probe alone is not a CP guarantee. DDL consistency under c
 **Expected:** Consistent hashing routes both to the same worker. FCFS queue serializes them within the worker. First completes full graph. Second re-runs InspectorAgent — finds column already added — `NO_DRIFT` → direct INSERT. No DDL race.
 
 ### Scenario 7 — Cross-Table Semantic Hint
-**Setup:** Table `orders` has `customer_id BIGINT`. New table `customers` receives first payload with `id BIGINT`.
+**Setup:** Table `customers` exists (every table DriftEngine creates has an `id` primary key). Table `orders` receives a payload with `customer_id` and a nested object, which makes the semantic layer run. Needs an LLM key.
 
-**Expected:** SemanticAnalysisAgent detects `customers.id` (BIGINT PK pattern) + `orders.customer_id` (BIGINT FK candidate). Confidence > 0.7: `vector_semantic_graph` updated with `INFERRED_FK`. `schema_migration_log.semantic_note` includes FK hint. No constraint auto-added.
+**Expected:** SemanticAnalysisAgent matches `orders.customer_id` to `customers.id`. Confidence 0.75 > 0.7: MemoryAgent writes an `INFERRED_FK` row to `vector_semantic_graph`, and `schema_migration_log.semantic_note` includes the hint. No constraint is added.
 
 ---
 
